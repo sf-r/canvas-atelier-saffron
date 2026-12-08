@@ -6,6 +6,8 @@
 // - 오른쪽 패널을 고쳐도 캔버스의 노드는 자동으로 안 바뀐다.
 //   노드는 적용 시점의 공통을 스냅샷(appliedCommon)으로 갖고 있다.
 // - 캔버스에서 노드를 직접 고치면 자기만의 부분만 바뀌고 오른쪽은 안 바뀐다.
+// - 공통 패널 내용은 세션 동안만 저장한다 (sessionStorage).
+//   앱을 껐다 켜면 비워진다. 페이지 새로고침(같은 세션) 때는 유지된다.
 // - 적용하기는 아래 적용하기 버튼으로만 한다 (바로 교체 / 비교화면).
 
 import type { CanvasNode } from "./canvas";
@@ -50,7 +52,13 @@ export function makeCommonTemplate(coreContext: string, text: string): CommonTem
 
 export function loadCommonTemplate(): CommonTemplate {
   try {
-    const raw = localStorage.getItem(COMMON_TEMPLATE_STORAGE_KEY);
+    // 이전 버전이 localStorage에 남긴 공통 템플릿은 더 이상 쓰지 않으니 지운다.
+    // (지우지 않으면 구버전 내용이 디스크에 계속 남는다.)
+    if (typeof localStorage !== "undefined") {
+      localStorage.removeItem(COMMON_TEMPLATE_STORAGE_KEY);
+    }
+    if (typeof sessionStorage === "undefined") return { ...DEFAULT_COMMON_TEMPLATE };
+    const raw = sessionStorage.getItem(COMMON_TEMPLATE_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_COMMON_TEMPLATE };
     const parsed = JSON.parse(raw) as Partial<CommonTemplate>;
     const coreContext = parsed.coreContext ?? "";
@@ -63,7 +71,8 @@ export function loadCommonTemplate(): CommonTemplate {
 
 export function saveCommonTemplate(template: CommonTemplate): void {
   try {
-    localStorage.setItem(
+    if (typeof sessionStorage === "undefined") return;
+    sessionStorage.setItem(
       COMMON_TEMPLATE_STORAGE_KEY,
       JSON.stringify({ coreContext: template.coreContext, text: template.text }),
     );

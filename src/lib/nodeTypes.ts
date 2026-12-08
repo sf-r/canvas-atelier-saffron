@@ -68,7 +68,7 @@ export const NODE_TYPES: Record<NodeTypeId, NodeTypeDef> = {
     outputs: [{ port: "trigger", accepts: ["story"], maxConnections: "unlimited" }],
     limits: { updateRule: 7, variable: 50, presetNote: 10, statusView: 1, choice: 1 },
     tokenLimits: {
-      coreContext: 4300,
+      coreContext: 2000,
       text: 30000,
       prologue: 700,
       prologueGuide: 300,

@@ -108,7 +108,9 @@ export interface FieldDef {
 /**
  * 타입별 편집 필드 정의.
  * 한도 출처: RPLAY 캔버스 가이드.
- * - story coreContext 권장 상한 약 4,300 / text 30,000 / prologue 700 / prologueGuide 300
+ * - story coreContext 권장 상한 약 2,000 / text 30,000 / prologue 700 / prologueGuide 300
+ *   (프롬프트 입력 확장 1단계당 coreContext 한도가 1200씩 늘어난다.
+ *   유효 한도는 src/lib/advancedSettings.ts의 storyCoreContextLimit 참조)
  * - character coreContext 300 / text 30,000
  * - updateRule text 400
  * - lorebook 항목 text 300 (항목별)
@@ -117,7 +119,7 @@ export interface FieldDef {
  */
 export const FIELD_DEFS: Record<NodeTypeId, FieldDef[]> = {
   story: [
-    { key: "coreContext", label: "중요 정보", multiline: true, tokenLimit: 4300, softLimit: true },
+    { key: "coreContext", label: "중요 정보", multiline: true, tokenLimit: 2000, softLimit: true },
     { key: "text", label: "전체 스토리", multiline: true, tokenLimit: 30000 },
     { key: "prologue", label: "시작 메시지", multiline: true, tokenLimit: 700 },
     { key: "prologueGuide", label: "시작 가이드", multiline: true, tokenLimit: 300 },
@@ -271,7 +273,12 @@ export function createNode(
 
 /** 노드의 토큰 계산 대상 텍스트들을 모은다 (칸별).
  *  스토리 노드의 중요 정보/전체 스토리는 합쳐진 내용(적용된 공통 + 자기만의 부분)으로 센다. */
-export function nodeTokenFields(node: CanvasNode): { key: string; label: string; text: string; limit?: number; softLimit?: boolean }[] {
+export function nodeTokenFields(
+  node: CanvasNode,
+  /** 프롬프트 입력 확장 단계를 적용한 스토리 중요 정보 유효 한도.
+   *  없으면 FIELD_DEFS의 기본값(2000)을 쓴다. 스토리 coreContext에만 적용한다. */
+  storyCoreContextLimit?: number,
+): { key: string; label: string; text: string; limit?: number; softLimit?: boolean }[] {
   const out: { key: string; label: string; text: string; limit?: number; softLimit?: boolean }[] = [];
   for (const def of FIELD_DEFS[node.type]) {
     if (def.options) continue; // 선택형 필드는 토큰 계산 대상이 아니다.
@@ -281,11 +288,15 @@ export function nodeTokenFields(node: CanvasNode): { key: string; label: string;
       node.type === "story" && (def.key === "coreContext" || def.key === "text")
         ? mergeCommonText(node.appliedCommon ? node.appliedCommon[def.key] : "", own)
         : own;
+    const limit =
+      node.type === "story" && def.key === "coreContext" && storyCoreContextLimit !== undefined
+        ? storyCoreContextLimit
+        : def.tokenLimit;
     out.push({
       key: def.key,
       label: def.label,
       text,
-      limit: def.tokenLimit,
+      limit,
       softLimit: def.softLimit,
     });
   }

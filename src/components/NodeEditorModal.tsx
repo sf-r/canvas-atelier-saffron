@@ -14,6 +14,8 @@ interface Props {
   nodes: CanvasNode[];
   connections: CanvasConnection[];
   commonTemplate: CommonTemplate;
+  /** 프롬프트 입력 확장 단계를 적용한 스토리 중요 정보 유효 한도 (없으면 기본값 2000). */
+  storyCoreContextLimit?: number;
   onChangeNode: (node: CanvasNode) => void;
   onDeleteNode: (uid: string) => void;
   onDeleteConnection: (uid: string) => void;
@@ -98,6 +100,7 @@ export default function NodeEditorModal(props: Props) {
           nodes={props.nodes}
           connections={props.connections}
           commonTemplate={props.commonTemplate}
+          storyCoreContextLimit={props.storyCoreContextLimit}
           onChange={props.onChangeNode}
           onDeleteNode={props.onDeleteNode}
           onDeleteConnection={props.onDeleteConnection}

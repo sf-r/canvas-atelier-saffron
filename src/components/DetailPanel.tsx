@@ -21,6 +21,9 @@ interface Props {
   connections: CanvasConnection[];
   /** 오른쪽 공통 패널의 지금 공통 (스토리 노드의 적용 상태와 비교하는 용도). */
   commonTemplate?: CommonTemplate | null;
+  /** 프롬프트 입력 확장 단계를 적용한 스토리 중요 정보 유효 한도.
+   *  없으면 기본값 2000을 쓴다. */
+  storyCoreContextLimit?: number;
   onChange: (node: CanvasNode) => void;
   onDeleteNode: (uid: string) => void;
   onDeleteConnection: (uid: string) => void;
@@ -39,7 +42,7 @@ export default function DetailPanel(props: Props) {
 
   const def = NODE_TYPES[node.type];
   const total = nodeTotalTokens(node);
-  const tokenFields = nodeTokenFields(node);
+  const tokenFields = nodeTokenFields(node, props.storyCoreContextLimit);
   const nodeConnections = connections.filter(
     (c) => c.sourceNodeId === node.uid || c.targetNodeId === node.uid,
   );
@@ -166,7 +169,11 @@ export default function DetailPanel(props: Props) {
 
       {FIELD_DEFS[node.type].map((fd) => {
         const value = node.fields[fd.key] ?? "";
-        const limit = fd.tokenLimit;
+        // 스토리 중요 정보는 프롬프트 입력 확장 단계를 적용한 유효 한도를 쓴다.
+        const limit =
+          node.type === "story" && fd.key === "coreContext" && props.storyCoreContextLimit !== undefined
+            ? props.storyCoreContextLimit
+            : fd.tokenLimit;
         // 스토리 노드의 중요 정보/전체 스토리는 합쳐진 내용으로 토큰을 센다.
         const countedText =
           node.type === "story" && (fd.key === "coreContext" || fd.key === "text")

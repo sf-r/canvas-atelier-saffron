@@ -1,6 +1,7 @@
 // 오른쪽 공통 스토리 패널: 중요 정보 + 전체 스토리 공통 부분.
 // 여기를 고쳐도 캔버스의 스토리 노드는 자동으로 안 바뀐다.
 // 바꾸려면 아래 "적용하기"를 눌러야 한다. (로컬 전용, 서버 저장 없음)
+// 앱을 껐다 켜면 패널이 비워진다 (세션 동안만 저장).
 
 import { countTokens } from "../lib/tokenizer";
 import { computeCommonHash } from "../lib/commonPanel";
@@ -10,6 +11,9 @@ interface Props {
   template: CommonTemplate;
   storyNodeCount: number;
   outdatedCount: number;
+  /** 프롬프트 입력 확장 단계를 적용한 스토리 중요 정보 유효 한도.
+   *  없으면 기본값 2000을 쓴다. */
+  storyCoreContextLimit?: number;
   onChange: (template: CommonTemplate) => void;
   onApplyClick: () => void;
 }
@@ -18,6 +22,7 @@ export default function CommonPanel(props: Props) {
   const { template, storyNodeCount, outdatedCount, onChange, onApplyClick } = props;
   const coreCount = countTokens(template.coreContext);
   const textCount = countTokens(template.text);
+  const coreLimit = props.storyCoreContextLimit ?? 2000;
 
   function setField(key: "coreContext" | "text", value: string) {
     const next = { ...template, [key]: value };
@@ -39,7 +44,7 @@ export default function CommonPanel(props: Props) {
         중요 정보 공통 부분
         <span style={{ color: "#666" }}>
           {" "}
-          ({coreCount.count} / 4300tk{coreCount.count > 4300 ? " — 권장 상한 초과" : ""})
+          ({coreCount.count} / {coreLimit}tk{coreCount.count > coreLimit ? " — 권장 상한 초과" : ""})
         </span>
         <textarea
           value={template.coreContext}

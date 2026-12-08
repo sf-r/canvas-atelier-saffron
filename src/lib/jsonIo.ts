@@ -131,11 +131,17 @@ function splitLines(value: string): string[] {
     .filter((s) => s !== "");
 }
 
-/** 토큰 한도 검사 (nodeTokenFields 기준). softLimit(스토리 중요 정보 4,300 권장 상한 포함)은
+/** 토큰 한도 검사 (nodeTokenFields 기준). softLimit(스토리 중요 정보 2,000 권장 상한 포함)은
  *  내보내기에서는 막는다 — 작업 중 상세 패널에서는 경고만 뜨지만,
- *  내보낼 때는 권장 상한을 넘긴 채로 Rplay에 가져가지 않게 차단한다. */
-function checkTokenLimits(node: CanvasNode, issues: ValidationIssue[]): void {
-  for (const f of nodeTokenFields(node)) {
+ *  내보낼 때는 권장 상한을 넘긴 채로 Rplay에 가져가지 않게 차단한다.
+ *  storyCoreContextLimit이 주어지면 스토리 중요 정보 한도로 그 값을 쓴다
+ *  (프롬프트 입력 확장 단계 적용: 2000 + 단계 × 1200). */
+function checkTokenLimits(
+  node: CanvasNode,
+  issues: ValidationIssue[],
+  storyCoreContextLimit?: number,
+): void {
+  for (const f of nodeTokenFields(node, storyCoreContextLimit)) {
     if (f.limit === undefined) continue;
     const count = countTokens(f.text).count;
     if (count > f.limit) {
@@ -155,6 +161,9 @@ function checkTokenLimits(node: CanvasNode, issues: ValidationIssue[]): void {
 export function validateCanvas(
   nodes: CanvasNode[],
   connections: CanvasConnection[],
+  /** 프롬프트 입력 확장 단계를 적용한 스토리 중요 정보 유효 한도.
+   *  없으면 기본값 2000을 쓴다. */
+  storyCoreContextLimit?: number,
 ): ValidationResult {
   const issues: ValidationIssue[] = [];
   const byId = new Map(nodes.map((n) => [n.uid, n]));
@@ -229,7 +238,7 @@ export function validateCanvas(
 
   // 노드별 필수 필드 + 토큰 한도.
   for (const n of nodes) {
-    checkTokenLimits(n, issues);
+    checkTokenLimits(n, issues, storyCoreContextLimit);
     const f = n.fields;
     switch (n.type) {
       case "story": {
