@@ -12,6 +12,22 @@ export interface CanvasNodeEntry {
 }
 
 /**
+ * 트리거 조건 블록 (export v2의 conditionBlocks).
+ * 이 앱에는 조건 편집기가 없어서, 가져온 JSON의 조건을 그대로 보관했다가
+ * 내보낼 때 다시 쓰는 용도다. 새로 만든 트리거는 조건이 없어서
+ * 내보낼 때 기본값(equal + 처음 값)으로 채워진다.
+ */
+export interface TriggerCondition {
+  variableName: string;
+  variableType: string;
+  numberCondition: string;
+  numberValue: number;
+  booleanValue: boolean;
+  stringValue: string;
+  variableNodeUid: string;
+}
+
+/**
  * 스토리 노드에 적용된 공통 부분의 스냅샷.
  * 오른쪽 공통 패널을 고쳐도 노드는 이 스냅샷을 유지한다. 적용하기를 눌러야 바뀐다.
  */
@@ -47,6 +63,8 @@ export interface CanvasNode {
   tags: string[];
   /** 이미지 노드가 스탠딩 세트인지. 스탠딩은 standingImageSet에만 잇는다. */
   isStanding: boolean;
+  /** 트리거 노드의 조건 블록 (가져온 JSON에서 보관한 것). 트리거가 아니면 undefined. */
+  triggerConditions?: TriggerCondition[];
 }
 
 export interface CanvasConnection {
