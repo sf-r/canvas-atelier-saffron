@@ -11,5 +11,12 @@ export default defineConfig({
   },
   build: {
     target: "es2020",
+    rollupOptions: {
+      // 메인 캔버스 + NAI 팝업 창(별도 윈도우) 두 진입점.
+      input: {
+        index: "index.html",
+        nai: "nai.html",
+      },
+    },
   },
 });
