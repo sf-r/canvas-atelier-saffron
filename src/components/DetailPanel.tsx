@@ -124,18 +124,18 @@ export default function DetailPanel(props: Props) {
                 <span style={{ color: "#c00" }}> — 오른쪽 공통과 다르다 (적용하기 필요)</span>
               )}
           </p>
-          <details>
-            <summary>적용된 공통 중요 정보 보기</summary>
-            <pre style={{ whiteSpace: "pre-wrap", margin: "4px 0" }}>
-              {node.appliedCommon?.coreContext || "(없음)"}
+          <div style={{ marginTop: 8 }}>
+            <strong>합쳐진 중요 정보 (실제 적용 결과 — 내보내기에 나가는 내용)</strong>
+            <pre style={{ whiteSpace: "pre-wrap", margin: "4px 0", background: "#fff", border: "1px solid #eee", padding: 6 }}>
+              {effectiveStoryField(node, "coreContext") || "(비어 있음)"}
             </pre>
-          </details>
-          <details>
-            <summary>적용된 공통 전체 스토리 보기</summary>
-            <pre style={{ whiteSpace: "pre-wrap", margin: "4px 0" }}>
-              {node.appliedCommon?.text || "(없음)"}
+          </div>
+          <div style={{ marginTop: 8 }}>
+            <strong>합쳐진 전체 스토리 (실제 적용 결과 — 내보내기에 나가는 내용)</strong>
+            <pre style={{ whiteSpace: "pre-wrap", margin: "4px 0", background: "#fff", border: "1px solid #eee", padding: 6 }}>
+              {effectiveStoryField(node, "text") || "(비어 있음)"}
             </pre>
-          </details>
+          </div>
         </div>
       )}
 

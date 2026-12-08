@@ -353,6 +353,45 @@ export function nodeDisplayName(node: CanvasNode): string {
 export const NODE_CARD_WIDTH = 208;
 export const NODE_PORT_ROW_HEIGHT = 20;
 export const NODE_HEADER_HEIGHT = 30;
+/** 타입 라벨 줄 높이. */
+export const NODE_TYPE_LABEL_HEIGHT = 15;
+/** 내용 미리보기 블록 높이 (3줄). */
+export const NODE_PREVIEW_HEIGHT = 44;
+/** 포트 행 영역이 시작하는 y (헤더 + 타입 라벨 + 미리보기 + 상단 여백). */
+export const NODE_PORTS_TOP =
+  NODE_HEADER_HEIGHT + NODE_TYPE_LABEL_HEIGHT + NODE_PREVIEW_HEIGHT + 2; // 91
+
+/** 카드 안에 보여줄 내용 미리보기 텍스트 (프롬프트/본문 일부).
+ *  스토리 노드는 합쳐진 내용(적용된 공통 + 자기만의 부분)으로 본다 —
+ *  공통을 적용하면 카드 미리보기에도 공통이 보여서 "적용됨"이 눈에 보인다. */
+export function nodePreviewText(node: CanvasNode): string {
+  const f = node.fields;
+  switch (node.type) {
+    case "story": {
+      const text = mergeCommonText(node.appliedCommon?.text ?? "", f.text ?? "");
+      if (text) return text;
+      return mergeCommonText(node.appliedCommon?.coreContext ?? "", f.coreContext ?? "");
+    }
+    case "character":
+      return f.coreContext || f.text || "";
+    case "presetNote":
+      return node.entries.map((e) => e.prompt ?? "").filter(Boolean).join(" / ");
+    case "lorebook":
+      return node.entries.map((e) => e.text ?? "").filter(Boolean).join(" / ");
+    case "variable":
+      return f.variableName ? `${f.variableName} = ${f.initValue ?? ""}` : "";
+    case "image":
+      return node.tags.length > 0 ? node.tags.join(", ") : "";
+    case "achievement":
+      return f.description || f.achievementName || "";
+    case "choice":
+      return f.text || f.directions || "";
+    case "statusView":
+      return f.statusTitle || f.displayStates || "";
+    default:
+      return f.text || f.coreContext || "";
+  }
+}
 
 /** 허브가 현재 싣고 있는 타입들 (허브로 들어온 연결의 출발 타입). */
 export function hubCarriedTypes(
@@ -407,7 +446,7 @@ export function inputPortsOf(node: CanvasNode): { port: string; accepts: string[
   return NODE_TYPES[node.type].inputs.map((p) => ({ port: p.port, accepts: p.accepts }));
 }
 
-/** 카드 안에서 포트 점의 상대 위치. 입력은 왼쪽 열, 출력은 오른쪽 열 (둘 다 제목 아래부터). */
+/** 카드 안에서 포트 점의 상대 위치. 입력은 왼쪽 경계선, 출력은 오른쪽 경계선 (둘 다 미리보기 아래부터). */
 export function portAnchor(
   node: CanvasNode,
   dir: "input" | "output",
@@ -415,6 +454,6 @@ export function portAnchor(
 ): { x: number; y: number } {
   void node;
   void dir;
-  const y = NODE_HEADER_HEIGHT + index * NODE_PORT_ROW_HEIGHT + NODE_PORT_ROW_HEIGHT / 2;
+  const y = NODE_PORTS_TOP + index * NODE_PORT_ROW_HEIGHT + NODE_PORT_ROW_HEIGHT / 2;
   return { x: dir === "input" ? 0 : NODE_CARD_WIDTH, y };
 }
