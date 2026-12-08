@@ -1,6 +1,7 @@
 // 오른쪽 공통 스토리 패널: 중요 정보 + 전체 스토리 공통 부분.
 // 여기를 고쳐도 캔버스의 스토리 노드는 자동으로 안 바뀐다.
 // 바꾸려면 아래 "적용하기"를 눌러야 한다. (로컬 전용, 서버 저장 없음)
+// 앱을 껐다 켜면 패널이 비워진다 (세션 동안만 저장).
 
 import { countTokens } from "../lib/tokenizer";
 import { computeCommonHash } from "../lib/commonPanel";
