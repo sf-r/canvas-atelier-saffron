@@ -5,9 +5,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NODE_TYPES, NODE_TYPE_LIST } from "./lib/nodeTypes";
 import { loadSettings, saveSettings } from "./lib/settings";
-import { storyCoreContextLimit } from "./lib/advancedSettings";
-import type { AdvancedSettings } from "./lib/advancedSettings";
-import AdvancedSettingsDialog from "./components/AdvancedSettingsDialog";
 import { isTauri, pickImageFolder } from "./lib/naiSave";
 import { NAI_TAGS_MESSAGE } from "./lib/nai";
 import CanvasBoard from "./components/CanvasBoard";
@@ -19,6 +16,9 @@ import AiPanel from "./components/AiPanel";
 import { createNode, nodeTotalTokens, outputTypeOf } from "./lib/canvas";
 import type { CanvasConnection, CanvasNode } from "./lib/canvas";
 import { buildExportV2 } from "./lib/export";
+import { storyCoreContextLimit } from "./lib/advancedSettings";
+import type { AdvancedSettings } from "./lib/advancedSettings";
+import AdvancedSettingsDialog from "./components/AdvancedSettingsDialog";
 import {
   exportFilename,
   jsonSaveMethodLabel,
