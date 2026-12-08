@@ -11,7 +11,7 @@ interface Props {
   storyNodeCount: number;
   outdatedCount: number;
   /** 프롬프트 입력 확장 단계를 적용한 스토리 중요 정보 유효 한도.
-   *  없으면 기본값 4300을 쓴다. */
+   *  없으면 기본값 2000을 쓴다. */
   storyCoreContextLimit?: number;
   onChange: (template: CommonTemplate) => void;
   onApplyClick: () => void;
@@ -21,7 +21,7 @@ export default function CommonPanel(props: Props) {
   const { template, storyNodeCount, outdatedCount, onChange, onApplyClick } = props;
   const coreCount = countTokens(template.coreContext);
   const textCount = countTokens(template.text);
-  const coreLimit = props.storyCoreContextLimit ?? 4300;
+  const coreLimit = props.storyCoreContextLimit ?? 2000;
 
   function setField(key: "coreContext" | "text", value: string) {
     const next = { ...template, [key]: value };

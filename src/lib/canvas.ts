@@ -108,7 +108,7 @@ export interface FieldDef {
 /**
  * 타입별 편집 필드 정의.
  * 한도 출처: RPLAY 캔버스 가이드.
- * - story coreContext 권장 상한 약 4,300 / text 30,000 / prologue 700 / prologueGuide 300
+ * - story coreContext 권장 상한 약 2,000 / text 30,000 / prologue 700 / prologueGuide 300
  *   (프롬프트 입력 확장 1단계당 coreContext 한도가 1200씩 늘어난다.
  *   유효 한도는 src/lib/advancedSettings.ts의 storyCoreContextLimit 참조)
  * - character coreContext 300 / text 30,000
@@ -119,7 +119,7 @@ export interface FieldDef {
  */
 export const FIELD_DEFS: Record<NodeTypeId, FieldDef[]> = {
   story: [
-    { key: "coreContext", label: "중요 정보", multiline: true, tokenLimit: 4300, softLimit: true },
+    { key: "coreContext", label: "중요 정보", multiline: true, tokenLimit: 2000, softLimit: true },
     { key: "text", label: "전체 스토리", multiline: true, tokenLimit: 30000 },
     { key: "prologue", label: "시작 메시지", multiline: true, tokenLimit: 700 },
     { key: "prologueGuide", label: "시작 가이드", multiline: true, tokenLimit: 300 },
@@ -276,7 +276,7 @@ export function createNode(
 export function nodeTokenFields(
   node: CanvasNode,
   /** 프롬프트 입력 확장 단계를 적용한 스토리 중요 정보 유효 한도.
-   *  없으면 FIELD_DEFS의 기본값(4300)을 쓴다. 스토리 coreContext에만 적용한다. */
+   *  없으면 FIELD_DEFS의 기본값(2000)을 쓴다. 스토리 coreContext에만 적용한다. */
   storyCoreContextLimit?: number,
 ): { key: string; label: string; text: string; limit?: number; softLimit?: boolean }[] {
   const out: { key: string; label: string; text: string; limit?: number; softLimit?: boolean }[] = [];

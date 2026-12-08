@@ -33,7 +33,7 @@ export const DEFAULT_ADVANCED_SETTINGS: AdvancedSettings = {
 };
 
 /** 스토리 노드 중요 정보(coreContext) 기본 토큰 한도 (확장 0단계일 때). */
-export const STORY_CORE_CONTEXT_BASE_LIMIT = 4300;
+export const STORY_CORE_CONTEXT_BASE_LIMIT = 2000;
 
 /** 프롬프트 입력 확장 1단계당 늘어나는 스토리 중요 정보 토큰 한도. */
 export const CORE_CONTEXT_TOKENS_PER_STEP = 1200;
@@ -60,7 +60,7 @@ export const EMOTION_IMAGE_CUE_DISABLED_BONUS_TOKENS = 500;
 export const SITUATION_IMAGE_CUE_DISABLED_BONUS_TOKENS = 500;
 
 /** 프롬프트 입력 확장 단계와 각 고급 설정 비활성화 여부를 적용한 스토리 중요 정보 유효 토큰 한도.
- *  유효 한도 = 4300 + 단계 × 1200 + (정보 관리 비활성화면 800) + (장기 기억 비활성화면 1200) + (매크로 프롬프트 비활성화면 1200) + (콘텐츠 정책 비활성화면 800) + (서사 지침 단축이면 500) + (감정 이미지 큐 비활성화면 500) + (상황 이미지 큐 비활성화면 500).
+ *  유효 한도 = 2000 + 단계 × 1200 + (정보 관리 비활성화면 800) + (장기 기억 비활성화면 1200) + (매크로 프롬프트 비활성화면 1200) + (콘텐츠 정책 비활성화면 800) + (서사 지침 단축이면 500) + (감정 이미지 큐 비활성화면 500) + (상황 이미지 큐 비활성화면 500).
  *  다른 노드 타입의 한도는 바뀌지 않는다. */
 export function storyCoreContextLimit(
   promptInputExpansionSteps: number,

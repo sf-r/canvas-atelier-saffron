@@ -22,7 +22,7 @@ interface Props {
   /** 오른쪽 공통 패널의 지금 공통 (스토리 노드의 적용 상태와 비교하는 용도). */
   commonTemplate?: CommonTemplate | null;
   /** 프롬프트 입력 확장 단계를 적용한 스토리 중요 정보 유효 한도.
-   *  없으면 기본값 4300을 쓴다. */
+   *  없으면 기본값 2000을 쓴다. */
   storyCoreContextLimit?: number;
   onChange: (node: CanvasNode) => void;
   onDeleteNode: (uid: string) => void;
