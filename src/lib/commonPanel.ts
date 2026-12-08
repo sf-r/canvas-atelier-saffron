@@ -116,3 +116,25 @@ export function splitMergedStoryField(merged: string, common: string): string {
   }
   return merged;
 }
+
+/**
+ * 비교화면에서 합쳐진 내용을 적용용으로 나눈다.
+ * 합쳐진 내용이 공통으로 시작하면 앞부분은 스냅샷으로, 뒷부분은 자기만의 부분으로 나눈다.
+ * 공통으로 시작하지 않으면(사용자가 공통 부분을 고친 경우) 합쳐진 전체를 자기만의 부분으로 하고
+ * 그 필드의 스냅샷은 빈 문자열로 한다. 그래야 내보내기(스냅샷 + 자기만의 부분)에서 공통이 두 번 들어가지 않는다.
+ */
+export function splitMergedFieldForApply(
+  merged: string,
+  common: string,
+): { own: string; snapshotPart: string } {
+  if (!common) return { own: merged, snapshotPart: "" };
+  const mergedTrimmed = merged.replace(/^\s+/, "");
+  const commonTrimmed = common.replace(/\s+$/, "");
+  if (mergedTrimmed.startsWith(commonTrimmed)) {
+    return {
+      own: mergedTrimmed.slice(commonTrimmed.length).replace(/^\s+/, ""),
+      snapshotPart: common,
+    };
+  }
+  return { own: merged, snapshotPart: "" };
+}

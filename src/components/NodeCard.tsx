@@ -41,7 +41,7 @@ export default function NodeCard(props: Props) {
   const total = useMemo(
     () => nodeTotalTokens(node),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [node.fields, node.entries, node.tags, node.isStanding],
+    [node.fields, node.entries, node.tags, node.isStanding, node.appliedCommon],
   );
 
   const inputs = inputPortsOf(node);

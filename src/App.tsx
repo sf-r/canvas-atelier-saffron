@@ -29,12 +29,13 @@ import { canConnect, inputAccepts } from "./lib/validation";
 import { getTokenizerError, isTokenizerReady } from "./lib/tokenizer";
 import {
   applyCommonToNode,
+  computeCommonHash,
   isCommonOutdated,
   loadCommonTemplate,
   makeCommonTemplate,
   saveCommonTemplate,
   snapshotCommon,
-  splitMergedStoryField,
+  splitMergedFieldForApply,
 } from "./lib/commonPanel";
 import type { CommonTemplate } from "./lib/commonPanel";
 import type { NodeTypeId } from "./lib/nodeTypes";
@@ -178,12 +179,18 @@ export default function App() {
     setNodes((prev) =>
       prev.map((n) => {
         if (n.uid !== uid || n.type !== "story") return n;
-        const ownCore = splitMergedStoryField(mergedCoreContext, commonTemplate.coreContext);
-        const ownText = splitMergedStoryField(mergedText, commonTemplate.text);
-        return applyCommonToNode(
-          { ...n, fields: { ...n.fields, coreContext: ownCore, text: ownText } },
-          commonTemplate,
-        );
+        const core = splitMergedFieldForApply(mergedCoreContext, commonTemplate.coreContext);
+        const text = splitMergedFieldForApply(mergedText, commonTemplate.text);
+        const appliedCommon = {
+          coreContext: core.snapshotPart,
+          text: text.snapshotPart,
+          hash: computeCommonHash(core.snapshotPart, text.snapshotPart),
+        };
+        return {
+          ...n,
+          appliedCommon,
+          fields: { ...n.fields, coreContext: core.own, text: text.own },
+        };
       }),
     );
     setNotice({ text: "비교화면 내용을 노드에 적용했다.", kind: "ok" });
