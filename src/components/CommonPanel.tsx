@@ -10,6 +10,9 @@ interface Props {
   template: CommonTemplate;
   storyNodeCount: number;
   outdatedCount: number;
+  /** 프롬프트 입력 확장 단계를 적용한 스토리 중요 정보 유효 한도.
+   *  없으면 기본값 4300을 쓴다. */
+  storyCoreContextLimit?: number;
   onChange: (template: CommonTemplate) => void;
   onApplyClick: () => void;
 }
@@ -18,6 +21,7 @@ export default function CommonPanel(props: Props) {
   const { template, storyNodeCount, outdatedCount, onChange, onApplyClick } = props;
   const coreCount = countTokens(template.coreContext);
   const textCount = countTokens(template.text);
+  const coreLimit = props.storyCoreContextLimit ?? 4300;
 
   function setField(key: "coreContext" | "text", value: string) {
     const next = { ...template, [key]: value };
@@ -39,7 +43,7 @@ export default function CommonPanel(props: Props) {
         중요 정보 공통 부분
         <span style={{ color: "#666" }}>
           {" "}
-          ({coreCount.count} / 4300tk{coreCount.count > 4300 ? " — 권장 상한 초과" : ""})
+          ({coreCount.count} / {coreLimit}tk{coreCount.count > coreLimit ? " — 권장 상한 초과" : ""})
         </span>
         <textarea
           value={template.coreContext}

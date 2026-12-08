@@ -5,6 +5,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NODE_TYPES, NODE_TYPE_LIST } from "./lib/nodeTypes";
 import { loadSettings, saveSettings } from "./lib/settings";
+import { storyCoreContextLimit } from "./lib/advancedSettings";
+import type { AdvancedSettings } from "./lib/advancedSettings";
+import AdvancedSettingsDialog from "./components/AdvancedSettingsDialog";
 import { pickImageFolder } from "./lib/naiSave";
 import { NAI_TAGS_MESSAGE } from "./lib/nai";
 import CanvasBoard from "./components/CanvasBoard";
@@ -68,6 +71,10 @@ export default function App() {
   const [pendingOutput, setPendingOutput] = useState<PendingOutput | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [imageSaveFolder, setImageSaveFolder] = useState(() => loadSettings().imageSaveFolder);
+  const [advancedSettings, setAdvancedSettings] = useState<AdvancedSettings>(
+    () => loadSettings().advancedSettings,
+  );
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [commonTemplate, setCommonTemplate] = useState<CommonTemplate>(() =>
     loadCommonTemplate(),
   );
@@ -88,10 +95,11 @@ export default function App() {
     saveCommonTemplate(commonTemplate);
   }, [commonTemplate]);
 
-  // 이미지 저장 폴더 설정도 브라우저 로컬에만 저장한다.
+  // 이미지 저장 폴더 설정 + 고급 설정은 브라우저 로컬에만 저장한다.
+  // (둘을 합쳐서 저장해야 한쪽이 다른 쪽을 지우지 않는다.)
   useEffect(() => {
-    saveSettings({ imageSaveFolder });
-  }, [imageSaveFolder]);
+    saveSettings({ imageSaveFolder, advancedSettings });
+  }, [imageSaveFolder, advancedSettings]);
 
   // NAI 팝업 창에서 보낸 태그를 받는다: 선택한 이미지 노드의 태그로 넣고,
   // 선택한 노드가 이미지 노드가 아니면 새 이미지 노드를 만든다.
@@ -235,13 +243,15 @@ export default function App() {
 
   /** 내보내기 버튼: 검증부터 하고, 결과를 대화상자로 보여준다. 오류가 있으면 막힌다. */
   function handleExportClick() {
-    setExportValidation(validateCanvas(nodes, connections));
+    setExportValidation(
+      validateCanvas(nodes, connections, storyCoreContextLimit(advancedSettings.promptInputExpansionSteps)),
+    );
   }
 
   /** 검증 대화상자에서 "JSON으로 저장"을 눌렀을 때. */
   async function handleDoExport() {
     if (!exportValidation || exportValidation.errors.length > 0) return;
-    const doc = buildExportV2(nodes, connections);
+    const doc = buildExportV2(nodes, connections, advancedSettings);
     const text = JSON.stringify(doc, null, 2);
     const filename = exportFilename();
     try {
@@ -417,6 +427,7 @@ export default function App() {
             선택 삭제
           </button>
           <button onClick={openNaiPopup}>NAI 열기</button>
+          <button onClick={() => setAdvancedOpen(true)}>고급 설정</button>
           <button onClick={handleImportClick}>JSON 가져오기</button>
           <button onClick={handleExportClick}>JSON 내보내기</button>
           <input
@@ -513,6 +524,7 @@ export default function App() {
             nodes={nodes}
             connections={connections}
             commonTemplate={commonTemplate}
+            storyCoreContextLimit={storyCoreContextLimit(advancedSettings.promptInputExpansionSteps)}
             onChange={(updated) => setNodes((prev) => prev.map((n) => (n.uid === updated.uid ? updated : n)))}
             onDeleteNode={deleteNode}
             onDeleteConnection={deleteConnection}
@@ -521,6 +533,7 @@ export default function App() {
             template={commonTemplate}
             storyNodeCount={storyNodes.length}
             outdatedCount={outdatedStoryCount}
+            storyCoreContextLimit={storyCoreContextLimit(advancedSettings.promptInputExpansionSteps)}
             onChange={setCommonTemplate}
             onApplyClick={() => setApplyOpen(true)}
           />
@@ -556,6 +569,14 @@ export default function App() {
           onClose={() => setApplyOpen(false)}
           onApplyDirect={handleApplyDirect}
           onApplyCompare={handleApplyCompare}
+        />
+      )}
+
+      {advancedOpen && (
+        <AdvancedSettingsDialog
+          settings={advancedSettings}
+          onChange={setAdvancedSettings}
+          onClose={() => setAdvancedOpen(false)}
         />
       )}
 
