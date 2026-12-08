@@ -9,10 +9,9 @@ import { pickImageFolder } from "./lib/naiSave";
 import { NAI_TAGS_MESSAGE } from "./lib/nai";
 import CanvasBoard from "./components/CanvasBoard";
 import type { PendingOutput } from "./components/NodeCard";
-import DetailPanel from "./components/DetailPanel";
+import NodeEditorModal from "./components/NodeEditorModal";
 import CommonPanel from "./components/CommonPanel";
 import ApplyCommonDialog from "./components/ApplyCommonDialog";
-import AiPanel from "./components/AiPanel";
 import { createNode, nodeTotalTokens, outputTypeOf } from "./lib/canvas";
 import type { CanvasConnection, CanvasNode } from "./lib/canvas";
 import { buildExportV2 } from "./lib/export";
@@ -29,12 +28,13 @@ import { canConnect, inputAccepts } from "./lib/validation";
 import { getTokenizerError, isTokenizerReady } from "./lib/tokenizer";
 import {
   applyCommonToNode,
+  computeCommonHash,
   isCommonOutdated,
   loadCommonTemplate,
   makeCommonTemplate,
   saveCommonTemplate,
   snapshotCommon,
-  splitMergedStoryField,
+  splitMergedFieldForApply,
 } from "./lib/commonPanel";
 import type { CommonTemplate } from "./lib/commonPanel";
 import type { NodeTypeId } from "./lib/nodeTypes";
@@ -154,7 +154,7 @@ export default function App() {
     // 새 스토리 노드는 지금 공통이 맨 앞에 붙은 채로 시작한다.
     const node = createNode(
       type,
-      Math.max(0, px - 104),
+      Math.max(100, px - 104),
       Math.max(0, py - 15),
       hashes,
       type === "story" ? snapshotCommon(commonTemplate) : undefined,
@@ -178,12 +178,18 @@ export default function App() {
     setNodes((prev) =>
       prev.map((n) => {
         if (n.uid !== uid || n.type !== "story") return n;
-        const ownCore = splitMergedStoryField(mergedCoreContext, commonTemplate.coreContext);
-        const ownText = splitMergedStoryField(mergedText, commonTemplate.text);
-        return applyCommonToNode(
-          { ...n, fields: { ...n.fields, coreContext: ownCore, text: ownText } },
-          commonTemplate,
-        );
+        const core = splitMergedFieldForApply(mergedCoreContext, commonTemplate.coreContext);
+        const text = splitMergedFieldForApply(mergedText, commonTemplate.text);
+        const appliedCommon = {
+          coreContext: core.snapshotPart,
+          text: text.snapshotPart,
+          hash: computeCommonHash(core.snapshotPart, text.snapshotPart),
+        };
+        return {
+          ...n,
+          appliedCommon,
+          fields: { ...n.fields, coreContext: core.own, text: text.own },
+        };
       }),
     );
     setNotice({ text: "비교화면 내용을 노드에 적용했다.", kind: "ok" });
@@ -309,7 +315,7 @@ export default function App() {
       });
       return sorted.map((n, i) => ({
         ...n,
-        x: 80 + (i % 4) * 280,
+        x: 120 + (i % 4) * 280,
         y: 80 + Math.floor(i / 4) * 220,
       }));
     });
@@ -483,6 +489,22 @@ export default function App() {
               </li>
             ))}
           </ul>
+          <div style={{ borderTop: "1px solid #ccc", marginTop: 12, paddingTop: 12 }}>
+            <h3 style={{ fontSize: 14, marginTop: 0 }}>이미지 저장 폴더</h3>
+            <p style={{ margin: "4px 0", fontSize: 13 }}>현재: {imageSaveFolder ? imageSaveFolder : "(미지정)"}</p>
+            <button onClick={() => void chooseImageFolder()}>폴더 선택</button>
+            <input
+              type="text"
+              value={imageSaveFolder}
+              onChange={(e) => setImageSaveFolder(e.target.value)}
+              placeholder="폴더 경로 (예: C:\Users\이름\Pictures\CanvasAtelier)"
+              style={{ display: "block", width: "100%", boxSizing: "border-box", marginTop: 6, padding: 4 }}
+            />
+            <p style={{ color: "#666", fontSize: 12 }}>
+              생성된 이미지는 지정한 본인 컴퓨터 폴더에 자동 저장된다 (데스크톱 앱). 웹에서는
+              다운로드로 저장된다. 서버 업로드가 아니다.
+            </p>
+          </div>
         </aside>
 
         <CanvasBoard
@@ -508,15 +530,6 @@ export default function App() {
         />
 
         <aside style={{ width: 300, borderLeft: "1px solid #ccc", overflowY: "auto", flexShrink: 0 }}>
-          <DetailPanel
-            node={selectedNode}
-            nodes={nodes}
-            connections={connections}
-            commonTemplate={commonTemplate}
-            onChange={(updated) => setNodes((prev) => prev.map((n) => (n.uid === updated.uid ? updated : n)))}
-            onDeleteNode={deleteNode}
-            onDeleteConnection={deleteConnection}
-          />
           <CommonPanel
             template={commonTemplate}
             storyNodeCount={storyNodes.length}
@@ -524,30 +537,24 @@ export default function App() {
             onChange={setCommonTemplate}
             onApplyClick={() => setApplyOpen(true)}
           />
-          <AiPanel
-            selectedNode={selectedNode}
-            commonTemplate={commonTemplate}
-            onApplyToNode={handleApplyAiToNode}
-            onApplyToCommon={handleApplyAiToCommon}
-          />
-          <div style={{ borderTop: "1px solid #ccc", padding: 12 }}>
-            <h3 style={{ fontSize: 14, marginTop: 0 }}>이미지 저장 폴더</h3>
-            <p style={{ margin: "4px 0", fontSize: 13 }}>현재: {imageSaveFolder ? imageSaveFolder : "(미지정)"}</p>
-            <button onClick={() => void chooseImageFolder()}>폴더 선택</button>
-            <input
-              type="text"
-              value={imageSaveFolder}
-              onChange={(e) => setImageSaveFolder(e.target.value)}
-              placeholder="폴더 경로 (예: C:\Users\이름\Pictures\CanvasAtelier)"
-              style={{ display: "block", width: "100%", boxSizing: "border-box", marginTop: 6, padding: 4 }}
-            />
-            <p style={{ color: "#666", fontSize: 12 }}>
-              생성된 이미지는 지정한 본인 컴퓨터 폴더에 자동 저장된다 (데스크톱 앱). 웹에서는
-              다운로드로 저장된다. 서버 업로드가 아니다.
-            </p>
-          </div>
         </aside>
       </div>
+
+      {selectedNode && (
+        <NodeEditorModal
+          node={selectedNode}
+          nodes={nodes}
+          connections={connections}
+          commonTemplate={commonTemplate}
+          onChangeNode={(updated) => setNodes((prev) => prev.map((n) => (n.uid === updated.uid ? updated : n)))}
+          onDeleteNode={deleteNode}
+          onDeleteConnection={deleteConnection}
+          onApplyAiToNode={handleApplyAiToNode}
+          onApplyAiToCommon={handleApplyAiToCommon}
+          onSelectNode={setSelectedNodeId}
+          onClose={() => setSelectedNodeId(null)}
+        />
+      )}
 
       {applyOpen && (
         <ApplyCommonDialog
