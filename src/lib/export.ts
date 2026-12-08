@@ -16,39 +16,12 @@ import { effectiveStoryField } from "./commonPanel";
 import { NODE_TYPES } from "./nodeTypes";
 import type { NodeTypeId } from "./nodeTypes";
 import { countTokens } from "./tokenizer";
+import type { AdvancedSettings } from "./advancedSettings";
+import { buildAdvCanvasSettingsJson, buildAdvStorySettingsJson } from "./advancedSettings";
 
-/** 캔버스 고급 설정 (ADV_CANVAS, 가이드 「7.1」 — 전부 기본값). */
-export const ADV_CANVAS_SETTINGS = {
-  disableDynamicMemory: false,
-  disableAutoPlotCompression: false,
-  disableMacroPromptInjections: false,
-  disableDefaultContentPolicy: false,
-  disableNarrativeInstructions: false,
-  disableEmotionImageCue: false,
-  disableSituationImageCue: false,
-  liteMode: false,
-  promptInputExpansionSteps: 0,
-  disableDefaultSystemInstructions: false,
-  disableDefaultOutputSpecification: false,
-  disableDialogueCue: false,
-  disableNarrationCue: false,
-};
-
-/** 스토리 고급 설정 (ADV_STORY — ADV_CANVAS에서 liteMode만 뺀 12개 키). */
-export const ADV_STORY_SETTINGS = {
-  disableDynamicMemory: false,
-  disableAutoPlotCompression: false,
-  disableMacroPromptInjections: false,
-  disableDefaultContentPolicy: false,
-  disableNarrativeInstructions: false,
-  disableEmotionImageCue: false,
-  disableSituationImageCue: false,
-  promptInputExpansionSteps: 0,
-  disableDefaultSystemInstructions: false,
-  disableDefaultOutputSpecification: false,
-  disableDialogueCue: false,
-  disableNarrationCue: false,
-};
+// 캔버스 고급 설정(ADV_CANVAS / ADV_STORY)은 이제 사용자 설정에서 만든다.
+// src/lib/advancedSettings.ts의 buildAdvCanvasSettingsJson / buildAdvStorySettingsJson
+// 참조. 기본값일 때는 기존에 하드코드돼 있던 문자열과 똑같이 나온다.
 
 /** nodes[]의 기본 name (가이드 「7.3」). */
 export const NODE_EXPORT_NAMES: Record<NodeTypeId, string> = {
@@ -336,6 +309,7 @@ export function buildNodeMetadata(
   node: CanvasNode,
   nodes: CanvasNode[],
   connections: CanvasConnection[],
+  adv: AdvancedSettings,
 ): Record<string, unknown> {
   const f = node.fields;
   const tokenCount = nodeTotalTokens(node).count;
@@ -369,7 +343,7 @@ export function buildNodeMetadata(
         presetNoteNodes: [],
         characterImageTagMap: buildCharacterImageTagMap(node, nodes, connections),
         achievements: [],
-        advancedSettings: JSON.stringify(ADV_STORY_SETTINGS),
+        advancedSettings: buildAdvStorySettingsJson(adv),
         text,
       };
     }
@@ -562,10 +536,11 @@ export interface ExportV2Canvas {
 export function buildExportV2(
   nodes: CanvasNode[],
   connections: CanvasConnection[],
+  adv: AdvancedSettings,
 ): ExportV2Canvas {
   const metadataSet: Record<string, unknown> = {};
   for (const n of nodes) {
-    metadataSet[n.uid] = buildNodeMetadata(n, nodes, connections);
+    metadataSet[n.uid] = buildNodeMetadata(n, nodes, connections, adv);
   }
   const exportedConnections = connections
     .map((c) => buildConnectionEntry(c, nodes, connections))
@@ -580,13 +555,13 @@ export function buildExportV2(
     canvas: {
       canvasLanguage: "ko",
       compilerVersion: 3,
-      imageTaggingMethod: 2,
+      imageTaggingMethod: adv.imageTaggingMethod,
       embeddingService: "openrouter",
       embeddingModel: "qwen/qwen3-embedding-8b",
       useKRJPGuidelines: false,
       tagCategorization: buildTagCategorization(nodes, connections),
     },
-    storyChat: { advancedSettings: JSON.stringify(ADV_CANVAS_SETTINGS) },
+    storyChat: { advancedSettings: buildAdvCanvasSettingsJson(adv) },
     nodes: nodes.map((n) => ({
       uid: n.uid,
       hash: n.hash,

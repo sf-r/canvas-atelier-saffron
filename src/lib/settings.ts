@@ -1,12 +1,18 @@
 // 앱 설정 (뼈대). 서버 저장 없음 — 브라우저 로컬에만 둔다.
 
+import type { AdvancedSettings } from "./advancedSettings";
+import { DEFAULT_ADVANCED_SETTINGS, sanitizeAdvancedSettings } from "./advancedSettings";
+
 export interface AppSettings {
   /** 생성 이미지를 자동 저장할 본인 컴퓨터 폴더. 기본값은 비움(미지정). */
   imageSaveFolder: string;
+  /** 캔버스 고급 설정. 기본값은 전부 OFF(확장 0, 태그 방식 2). */
+  advancedSettings: AdvancedSettings;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
   imageSaveFolder: "",
+  advancedSettings: DEFAULT_ADVANCED_SETTINGS,
 };
 
 const STORAGE_KEY = "canvas-atelier-settings";
@@ -16,7 +22,11 @@ export function loadSettings(): AppSettings {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return { ...DEFAULT_SETTINGS };
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
-    return { ...DEFAULT_SETTINGS, ...parsed };
+    return {
+      ...DEFAULT_SETTINGS,
+      ...parsed,
+      advancedSettings: sanitizeAdvancedSettings(parsed.advancedSettings),
+    };
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
