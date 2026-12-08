@@ -20,7 +20,7 @@ import type { NaiGeneratedImage, NaiModelId } from "../lib/nai";
 import { NAI_TAGS_MESSAGE } from "../lib/nai";
 import type { KeyStorageMode } from "../lib/aiProviders";
 import { loadSettings } from "../lib/settings";
-import { saveImageBlob, saveMethodLabel } from "../lib/naiSave";
+import { isTauri, saveImageBlob, saveMethodLabel } from "../lib/naiSave";
 import type { LoadedImage } from "../lib/director";
 import { imageDimensions } from "../lib/director";
 import DirectorTools from "./DirectorTools";
@@ -177,10 +177,21 @@ export default function NaiPopup() {
   }
 
   /** 만든 이미지의 프롬프트 태그를 캔버스의 이미지 노드로 보낸다 (images[]는 빈 배열 유지). */
-  function handleSendTags(r: NaiGeneratedImage) {
+  async function handleSendTags(r: NaiGeneratedImage) {
     const tags = promptToTags(prompt);
     if (tags.length === 0) {
       setMessage({ text: "보낼 태그가 없다. 프롬프트에 쉼표로 태그를 적어 주세요.", kind: "error" });
+      return;
+    }
+    // Tauri 창은 window.opener가 없어서 Tauri 이벤트로 보낸다.
+    if (isTauri()) {
+      try {
+        const { emit } = await import("@tauri-apps/api/event");
+        await emit(NAI_TAGS_MESSAGE, { tags, prompt, filename: r.filename });
+        setMessage({ text: `태그 ${tags.length}개를 캔버스 이미지 노드로 보냈다.`, kind: "ok" });
+      } catch {
+        setMessage({ text: "태그를 보내지 못했다. 다시 시도해 주세요.", kind: "error" });
+      }
       return;
     }
     if (!window.opener) {
@@ -192,6 +203,20 @@ export default function NaiPopup() {
       window.location.origin,
     );
     setMessage({ text: `태그 ${tags.length}개를 캔버스 이미지 노드로 보냈다.`, kind: "ok" });
+  }
+
+  /** NAI 창을 닫는다. Tauri면 창 API로, 웹이면 window.close()로 닫는다. */
+  async function closeNaiWindow() {
+    if (isTauri()) {
+      try {
+        const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+        await getCurrentWebviewWindow().close();
+        return;
+      } catch {
+        // 떨어지면 아래 window.close()로 시도한다.
+      }
+    }
+    window.close();
   }
 
   function openInDirector(r: NaiGeneratedImage) {
@@ -213,7 +238,7 @@ export default function NaiPopup() {
         <h1 style={{ fontSize: 16, margin: 0 }}>NAI</h1>
         <span style={{ color: "#666", fontSize: 12 }}>캔버스 아틀리에 — 이미지 생성 + Director 도구</span>
         <span style={{ flex: 1 }} />
-        <button onClick={() => window.close()}>닫기</button>
+        <button onClick={() => void closeNaiWindow()}>닫기</button>
       </header>
 
       <div style={{ display: "flex", gap: 4, padding: "8px 12px 0" }}>

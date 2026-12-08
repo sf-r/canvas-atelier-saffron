@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NODE_TYPES, NODE_TYPE_LIST } from "./lib/nodeTypes";
 import { loadSettings, saveSettings } from "./lib/settings";
-import { pickImageFolder } from "./lib/naiSave";
+import { isTauri, pickImageFolder } from "./lib/naiSave";
 import { NAI_TAGS_MESSAGE } from "./lib/nai";
 import CanvasBoard from "./components/CanvasBoard";
 import type { PendingOutput } from "./components/NodeCard";
@@ -75,6 +75,8 @@ export default function App() {
   const [exportValidation, setExportValidation] = useState<ValidationResult | null>(null);
   const [importResult, setImportResult] = useState<ImportResult | null>(null);
   const importFileRef = useRef<HTMLInputElement | null>(null);
+  /** Tauri에서 만든 NAI 창 핸들 (중복 생성 방지 + 포커스용). */
+  const naiWindowRef = useRef<import("@tauri-apps/api/webviewWindow").WebviewWindow | null>(null);
 
   const selectedNode = nodes.find((n) => n.uid === selectedNodeId) ?? null;
   const storyNodes = useMemo(() => nodes.filter((n) => n.type === "story"), [nodes]);
@@ -93,31 +95,53 @@ export default function App() {
     saveSettings({ imageSaveFolder });
   }, [imageSaveFolder]);
 
-  // NAI 팝업 창에서 보낸 태그를 받는다: 선택한 이미지 노드의 태그로 넣고,
+  // NAI 창에서 보낸 태그를 이미지 노드에 넣는다: 선택한 이미지 노드의 태그로 넣고,
   // 선택한 노드가 이미지 노드가 아니면 새 이미지 노드를 만든다.
   // 실제 이미지는 Rplay에서 넣는다 (images[]는 빈 배열 유지).
+  function applyNaiTags(tags: string[]) {
+    const clean = tags.filter((t): t is string => typeof t === "string" && t.trim() !== "");
+    if (clean.length === 0) return;
+    setNodes((prev) => {
+      const target = prev.find((n) => n.uid === selectedNodeId && n.type === "image");
+      if (target) {
+        const merged = Array.from(new Set([...target.tags, ...clean]));
+        return prev.map((n) => (n.uid === target.uid ? { ...n, tags: merged } : n));
+      }
+      const hashes = new Set(prev.map((n) => n.hash));
+      const node = createNode("image", 80 + (prev.length % 5) * 240, 80 + Math.floor(prev.length / 5) * 220, hashes);
+      node.tags = clean;
+      return [...prev, node];
+    });
+    setNotice({ text: `NAI 태그 ${clean.length}개를 이미지 노드에 넣었다.`, kind: "ok" });
+  }
+
+  // 웹에서는 NAI 팝업이 postMessage로 태그를 보낸다.
   useEffect(() => {
     function onMessage(e: MessageEvent) {
       if (e.origin !== window.location.origin) return;
       const data = e.data as { type?: string; tags?: string[] } | null;
       if (!data || data.type !== NAI_TAGS_MESSAGE || !Array.isArray(data.tags)) return;
-      const tags = data.tags.filter((t): t is string => typeof t === "string" && t.trim() !== "");
-      if (tags.length === 0) return;
-      setNodes((prev) => {
-        const target = prev.find((n) => n.uid === selectedNodeId && n.type === "image");
-        if (target) {
-          const merged = Array.from(new Set([...target.tags, ...tags]));
-          return prev.map((n) => (n.uid === target.uid ? { ...n, tags: merged } : n));
-        }
-        const hashes = new Set(prev.map((n) => n.hash));
-        const node = createNode("image", 80 + (prev.length % 5) * 240, 80 + Math.floor(prev.length / 5) * 220, hashes);
-        node.tags = tags;
-        return [...prev, node];
-      });
-      setNotice({ text: `NAI 태그 ${tags.length}개를 이미지 노드에 넣었다.`, kind: "ok" });
+      applyNaiTags(data.tags);
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedNodeId]);
+
+  // Tauri에서는 NAI 창이 window.opener가 없어서 Tauri 이벤트로 태그를 받는다.
+  useEffect(() => {
+    if (!isTauri()) return;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/event").then(({ listen }) =>
+      listen<{ tags?: string[] }>(NAI_TAGS_MESSAGE, (e) => {
+        if (Array.isArray(e.payload?.tags)) applyNaiTags(e.payload.tags);
+      }).then((fn) => {
+        unlisten = fn;
+      }),
+    );
+    return () => {
+      unlisten?.();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedNodeId]);
 
@@ -211,7 +235,41 @@ export default function App() {
   }
 
   /** NAI 팝업을 별도 창으로 연다 (nais3처럼 캔버스 작업 중에 옆에 띄워 둔다). */
-  function openNaiPopup() {
+  async function openNaiPopup() {
+    if (isTauri()) {
+      // Tauri 웹뷰에서는 window.open()이 기본적으로 막힌다 (null 반환).
+      // 그래서 Tauri 전용 창 API(WebviewWindow)로 nai.html을 연다.
+      try {
+        const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+        if (naiWindowRef.current) {
+          await naiWindowRef.current.setFocus();
+          return;
+        }
+        const win = new WebviewWindow("nai", {
+          url: "nai.html",
+          title: "NAI — 캔버스 아틀리에",
+          width: 1120,
+          height: 820,
+        });
+        naiWindowRef.current = win;
+        win.once("tauri://destroyed", () => {
+          naiWindowRef.current = null;
+        });
+        win.once("tauri://error", (e) => {
+          naiWindowRef.current = null;
+          const msg = typeof e.payload === "string" ? e.payload : "";
+          setNotice({
+            text: msg.includes("already exists")
+              ? "NAI 창이 이미 열려 있다. 작업 표시줄에서 찾아 주세요."
+              : "NAI 창을 열지 못했다. 다시 시도해 주세요.",
+            kind: "error",
+          });
+        });
+      } catch {
+        setNotice({ text: "NAI 창을 열지 못했다. 다시 시도해 주세요.", kind: "error" });
+      }
+      return;
+    }
     const popup = window.open(
       "nai.html",
       "canvas-atelier-nai",
