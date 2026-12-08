@@ -1,6 +1,6 @@
 // 캔버스 아틀리에 — 캔버스 핵심 화면.
-// 노드 생성/배치/연결/토큰 계산/상세 편집. 로컬 전용 (서버 저장 없음).
-// 오른쪽 공통 스토리 패널, AI 연결, NAI 팝업 실구현, JSON 가져오기/내보내기는 아직 안 만든다.
+// 노드 생성/배치/연결/토큰 계산/상세 편집 + 오른쪽 공통 스토리 패널. 로컬 전용 (서버 저장 없음).
+// AI 연결, NAI 팝업 실구현, JSON 가져오기/내보내기는 아직 안 만든다.
 
 import { useEffect, useMemo, useState } from "react";
 import { NODE_TYPES, NODE_TYPE_LIST } from "./lib/nodeTypes";
@@ -8,10 +8,21 @@ import { DEFAULT_SETTINGS } from "./lib/settings";
 import CanvasBoard from "./components/CanvasBoard";
 import type { PendingOutput } from "./components/NodeCard";
 import DetailPanel from "./components/DetailPanel";
+import CommonPanel from "./components/CommonPanel";
+import ApplyCommonDialog from "./components/ApplyCommonDialog";
 import { createNode, nodeTotalTokens, outputTypeOf } from "./lib/canvas";
 import type { CanvasConnection, CanvasNode } from "./lib/canvas";
 import { canConnect, inputAccepts } from "./lib/validation";
 import { getTokenizerError, isTokenizerReady } from "./lib/tokenizer";
+import {
+  applyCommonToNode,
+  isCommonOutdated,
+  loadCommonTemplate,
+  saveCommonTemplate,
+  snapshotCommon,
+  splitMergedStoryField,
+} from "./lib/commonPanel";
+import type { CommonTemplate } from "./lib/commonPanel";
 import type { NodeTypeId } from "./lib/nodeTypes";
 
 const TYPE_ORDER: NodeTypeId[] = [
@@ -44,8 +55,22 @@ export default function App() {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [naiOpen, setNaiOpen] = useState(false);
   const [imageSaveFolder, setImageSaveFolder] = useState(DEFAULT_SETTINGS.imageSaveFolder);
+  const [commonTemplate, setCommonTemplate] = useState<CommonTemplate>(() =>
+    loadCommonTemplate(),
+  );
+  const [applyOpen, setApplyOpen] = useState(false);
 
   const selectedNode = nodes.find((n) => n.uid === selectedNodeId) ?? null;
+  const storyNodes = useMemo(() => nodes.filter((n) => n.type === "story"), [nodes]);
+  const outdatedStoryCount = useMemo(
+    () => storyNodes.filter((n) => isCommonOutdated(n, commonTemplate)).length,
+    [storyNodes, commonTemplate],
+  );
+
+  // 공통 템플릿은 브라우저 로컬에만 저장한다. 노드에는 자동으로 반영되지 않는다.
+  useEffect(() => {
+    saveCommonTemplate(commonTemplate);
+  }, [commonTemplate]);
 
   const validTargets = useMemo(() => {
     const set = new Set<string>();
@@ -77,11 +102,42 @@ export default function App() {
     const hashes = new Set(nodes.map((n) => n.hash));
     const px = x ?? 80 + (nodes.length % 5) * 240;
     const py = y ?? 80 + Math.floor(nodes.length / 5) * 220;
-    const node = createNode(type, Math.max(0, px - 104), Math.max(0, py - 15), hashes);
+    // 새 스토리 노드는 지금 공통이 맨 앞에 붙은 채로 시작한다.
+    const node = createNode(
+      type,
+      Math.max(0, px - 104),
+      Math.max(0, py - 15),
+      hashes,
+      type === "story" ? snapshotCommon(commonTemplate) : undefined,
+    );
     setNodes([...nodes, node]);
     setSelectedNodeId(node.uid);
     setSelectedConnectionId(null);
     setNotice({ text: `${node.title} 노드를 추가했다.`, kind: "ok" });
+  }
+
+  /** 바로 교체: 고른 스토리 노드들의 맨 앞 공통 부분만 새 공통으로 바꾼다. */
+  function handleApplyDirect(uids: string[]) {
+    const targets = new Set(uids);
+    setNodes((prev) => prev.map((n) => (targets.has(n.uid) ? applyCommonToNode(n, commonTemplate) : n)));
+    setApplyOpen(false);
+    setNotice({ text: `${uids.length}개 스토리 노드에 공통을 적용했다.`, kind: "ok" });
+  }
+
+  /** 비교화면에서 오른쪽 내용을 한 노드에 적용한다. */
+  function handleApplyCompare(uid: string, mergedCoreContext: string, mergedText: string) {
+    setNodes((prev) =>
+      prev.map((n) => {
+        if (n.uid !== uid || n.type !== "story") return n;
+        const ownCore = splitMergedStoryField(mergedCoreContext, commonTemplate.coreContext);
+        const ownText = splitMergedStoryField(mergedText, commonTemplate.text);
+        return applyCommonToNode(
+          { ...n, fields: { ...n.fields, coreContext: ownCore, text: ownText } },
+          commonTemplate,
+        );
+      }),
+    );
+    setNotice({ text: "비교화면 내용을 노드에 적용했다.", kind: "ok" });
   }
 
   function moveNode(uid: string, x: number, y: number) {
@@ -289,17 +345,18 @@ export default function App() {
             node={selectedNode}
             nodes={nodes}
             connections={connections}
+            commonTemplate={commonTemplate}
             onChange={(updated) => setNodes((prev) => prev.map((n) => (n.uid === updated.uid ? updated : n)))}
             onDeleteNode={deleteNode}
             onDeleteConnection={deleteConnection}
           />
-          <div style={{ borderTop: "1px solid #ccc", padding: 12 }}>
-            <h2 style={{ fontSize: 14, marginTop: 0 }}>공통 스토리 패널 (준비 중)</h2>
-            <p style={{ color: "#666", fontSize: 13 }}>
-              중요 정보 + 전체 스토리 공통 부분을 여기에 둔다. 각 노드 맨 앞에 붙는다.
-            </p>
-            <button disabled>적용하기 (준비 중)</button>
-          </div>
+          <CommonPanel
+            template={commonTemplate}
+            storyNodeCount={storyNodes.length}
+            outdatedCount={outdatedStoryCount}
+            onChange={setCommonTemplate}
+            onApplyClick={() => setApplyOpen(true)}
+          />
           <div style={{ borderTop: "1px solid #ccc", padding: 12 }}>
             <h3 style={{ fontSize: 14, marginTop: 0 }}>이미지 저장 폴더</h3>
             <p style={{ margin: "4px 0", fontSize: 13 }}>현재: {imageSaveFolder ? imageSaveFolder : "(미지정)"}</p>
@@ -336,6 +393,16 @@ export default function App() {
           <p style={{ color: "#666" }}>이미지 생성 + 디렉터 도구 자리. 나중에 별도 팝업 창으로 연다.</p>
           <button onClick={() => setNaiOpen(false)}>닫기</button>
         </div>
+      )}
+
+      {applyOpen && (
+        <ApplyCommonDialog
+          template={commonTemplate}
+          storyNodes={storyNodes}
+          onClose={() => setApplyOpen(false)}
+          onApplyDirect={handleApplyDirect}
+          onApplyCompare={handleApplyCompare}
+        />
       )}
     </div>
   );

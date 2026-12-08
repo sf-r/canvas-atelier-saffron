@@ -11,6 +11,23 @@ export interface CanvasNodeEntry {
   [key: string]: string;
 }
 
+/**
+ * 스토리 노드에 적용된 공통 부분의 스냅샷.
+ * 오른쪽 공통 패널을 고쳐도 노드는 이 스냅샷을 유지한다. 적용하기를 눌러야 바뀐다.
+ */
+export interface AppliedCommon {
+  coreContext: string;
+  text: string;
+  hash: string;
+}
+
+/** 공통 부분을 자기만의 부분 맨 앞에 붙인다. 둘 다 비어 있으면 ""이다. */
+export function mergeCommonText(common: string, own: string): string {
+  if (!common) return own;
+  if (!own) return common;
+  return `${common}\n\n${own}`;
+}
+
 export interface CanvasNode {
   uid: string;
   hash: string;
@@ -18,8 +35,12 @@ export interface CanvasNode {
   x: number;
   y: number;
   title: string;
-  /** 타입별 텍스트 필드 (coreContext, text, prologue 등). */
+  /** 타입별 텍스트 필드 (coreContext, text, prologue 등).
+   *  스토리 노드에서는 중요 정보/전체 스토리의 "자기만의 부분"만 들어 있다.
+   *  합쳐진 전체 내용은 effectiveStoryField(공통 + 자기만의 부분)로 본다. */
   fields: Record<string, string>;
+  /** 스토리 노드에 적용된 공통 부분 스냅샷. 스토리 노드가 아니면 undefined. */
+  appliedCommon?: AppliedCommon;
   /** lorebook / presetNote 항목. 키는 타입마다 다르다. */
   entries: CanvasNodeEntry[];
   /** 이미지 노드 태그. 실제 이미지는 Rplay 스토리 엔진에서 넣는다 (images[]는 빈 배열 유지). */
@@ -208,6 +229,7 @@ export function createNode(
   x: number,
   y: number,
   existingHashes: Set<string>,
+  appliedCommon?: AppliedCommon,
 ): CanvasNode {
   return {
     uid: makeUid(),
@@ -217,6 +239,7 @@ export function createNode(
     y: Math.round(y),
     title: DEFAULT_TITLES[type],
     fields: defaultFields(type),
+    appliedCommon: type === "story" ? appliedCommon : undefined,
     entries:
       type === "lorebook"
         ? [{ key: "", text: "" }]
@@ -228,16 +251,22 @@ export function createNode(
   };
 }
 
-/** 노드의 토큰 계산 대상 텍스트들을 모은다 (칸별). */
+/** 노드의 토큰 계산 대상 텍스트들을 모은다 (칸별).
+ *  스토리 노드의 중요 정보/전체 스토리는 합쳐진 내용(적용된 공통 + 자기만의 부분)으로 센다. */
 export function nodeTokenFields(node: CanvasNode): { key: string; label: string; text: string; limit?: number; softLimit?: boolean }[] {
   const out: { key: string; label: string; text: string; limit?: number; softLimit?: boolean }[] = [];
   for (const def of FIELD_DEFS[node.type]) {
     if (def.options) continue; // 선택형 필드는 토큰 계산 대상이 아니다.
     if (def.key === "name" || def.key === "aliases") continue; // 이름/별칭은 토큰 한도 대상이 아니다.
+    const own = node.fields[def.key] ?? "";
+    const text =
+      node.type === "story" && (def.key === "coreContext" || def.key === "text")
+        ? mergeCommonText(node.appliedCommon ? node.appliedCommon[def.key] : "", own)
+        : own;
     out.push({
       key: def.key,
       label: def.label,
-      text: node.fields[def.key] ?? "",
+      text,
       limit: def.tokenLimit,
       softLimit: def.softLimit,
     });
