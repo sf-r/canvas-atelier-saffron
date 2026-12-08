@@ -1,8 +1,8 @@
 // 캔버스 아틀리에 — 캔버스 핵심 화면.
-// 노드 생성/배치/연결/토큰 계산/상세 편집 + 오른쪽 공통 스토리 패널 + 개인 AI 연결 + NAI 팝업.
-// NAI 팝업 실구현, JSON 가져오기/내보내기는 아직 안 만든다.
+// 노드 생성/배치/연결/토큰 계산/상세 편집 + 오른쪽 공통 스토리 패널 + 개인 AI 연결 + NAI 팝업
+// + JSON 가져오기/내보내기 (export v2, 검증 차단 포함).
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { NODE_TYPES, NODE_TYPE_LIST } from "./lib/nodeTypes";
 import { loadSettings, saveSettings } from "./lib/settings";
 import { pickImageFolder } from "./lib/naiSave";
@@ -15,6 +15,16 @@ import ApplyCommonDialog from "./components/ApplyCommonDialog";
 import AiPanel from "./components/AiPanel";
 import { createNode, nodeTotalTokens, outputTypeOf } from "./lib/canvas";
 import type { CanvasConnection, CanvasNode } from "./lib/canvas";
+import { buildExportV2 } from "./lib/export";
+import {
+  exportFilename,
+  jsonSaveMethodLabel,
+  parseImportJson,
+  saveExportJson,
+  validateCanvas,
+} from "./lib/jsonIo";
+import type { ImportResult, ValidationResult } from "./lib/jsonIo";
+import JsonIoDialog from "./components/JsonIoDialog";
 import { canConnect, inputAccepts } from "./lib/validation";
 import { getTokenizerError, isTokenizerReady } from "./lib/tokenizer";
 import {
@@ -62,6 +72,9 @@ export default function App() {
     loadCommonTemplate(),
   );
   const [applyOpen, setApplyOpen] = useState(false);
+  const [exportValidation, setExportValidation] = useState<ValidationResult | null>(null);
+  const [importResult, setImportResult] = useState<ImportResult | null>(null);
+  const importFileRef = useRef<HTMLInputElement | null>(null);
 
   const selectedNode = nodes.find((n) => n.uid === selectedNodeId) ?? null;
   const storyNodes = useMemo(() => nodes.filter((n) => n.type === "story"), [nodes]);
@@ -220,6 +233,68 @@ export default function App() {
     }
   }
 
+  /** 내보내기 버튼: 검증부터 하고, 결과를 대화상자로 보여준다. 오류가 있으면 막힌다. */
+  function handleExportClick() {
+    setExportValidation(validateCanvas(nodes, connections));
+  }
+
+  /** 검증 대화상자에서 "JSON으로 저장"을 눌렀을 때. */
+  async function handleDoExport() {
+    if (!exportValidation || exportValidation.errors.length > 0) return;
+    const doc = buildExportV2(nodes, connections);
+    const text = JSON.stringify(doc, null, 2);
+    const filename = exportFilename();
+    try {
+      const result = await saveExportJson(text, filename, imageSaveFolder);
+      setExportValidation(null);
+      setNotice({ text: `${jsonSaveMethodLabel(result)} (${filename})`, kind: "ok" });
+    } catch (e) {
+      if (e instanceof Error && e.message === "cancelled") {
+        setNotice({ text: "저장을 취소했다.", kind: "ok" });
+        return;
+      }
+      setNotice({ text: "저장에 실패했다. 다시 시도해 주세요.", kind: "error" });
+    }
+  }
+
+  /** 가져오기: 파일 선택 창을 연다. */
+  function handleImportClick() {
+    importFileRef.current?.click();
+  }
+
+  /** 가져올 JSON 파일을 골랐을 때: 파싱하고 결과를 대화상자로 보여준다. */
+  async function handleImportFile(file: File | undefined) {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setImportResult(parseImportJson(text));
+    } catch (e) {
+      setNotice({
+        text: `가져오기에 실패했다: ${e instanceof Error ? e.message : "알 수 없는 오류"}`,
+        kind: "error",
+      });
+    }
+  }
+
+  /** 가져오기 결과 대화상자에서 "지금 캔버스로 바꾸기"를 눌렀을 때. */
+  function handleApplyImport() {
+    if (!importResult) return;
+    setNodes(importResult.nodes);
+    setConnections(importResult.connections);
+    setSelectedNodeId(null);
+    setSelectedConnectionId(null);
+    setPendingOutput(null);
+    setImportResult(null);
+    const extra =
+      importResult.skipped.length > 0 || importResult.warnings.length > 0
+        ? ` (건너뛴 것 ${importResult.skipped.length}개, 주의 ${importResult.warnings.length}개는 대화상자 내용을 참고)`
+        : "";
+    setNotice({
+      text: `노드 ${importResult.nodes.length}개 · 연결 ${importResult.connections.length}개를 가져왔다.${extra}`,
+      kind: "ok",
+    });
+  }
+
   function moveNode(uid: string, x: number, y: number) {
     setNodes((prev) => prev.map((n) => (n.uid === uid ? { ...n, x, y } : n)));
   }
@@ -342,6 +417,18 @@ export default function App() {
             선택 삭제
           </button>
           <button onClick={openNaiPopup}>NAI 열기</button>
+          <button onClick={handleImportClick}>JSON 가져오기</button>
+          <button onClick={handleExportClick}>JSON 내보내기</button>
+          <input
+            ref={importFileRef}
+            type="file"
+            accept=".json,application/json"
+            style={{ display: "none" }}
+            onChange={(e) => {
+              void handleImportFile(e.target.files?.[0]);
+              e.target.value = "";
+            }}
+          />
         </div>
       </header>
 
@@ -469,6 +556,27 @@ export default function App() {
           onClose={() => setApplyOpen(false)}
           onApplyDirect={handleApplyDirect}
           onApplyCompare={handleApplyCompare}
+        />
+      )}
+
+      {exportValidation && (
+        <JsonIoDialog
+          mode="export"
+          validation={exportValidation}
+          nodeCount={nodes.length}
+          connectionCount={connections.length}
+          onExport={() => void handleDoExport()}
+          onClose={() => setExportValidation(null)}
+        />
+      )}
+
+      {importResult && (
+        <JsonIoDialog
+          mode="import"
+          result={importResult}
+          hasCurrentCanvas={nodes.length > 0}
+          onApply={handleApplyImport}
+          onClose={() => setImportResult(null)}
         />
       )}
     </div>

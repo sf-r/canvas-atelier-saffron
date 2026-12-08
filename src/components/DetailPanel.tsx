@@ -291,6 +291,23 @@ export default function DetailPanel(props: Props) {
           <p>연결된 스토리: {connectedStories.map((n) => nodeDisplayName(n)).join(", ") || "(없음)"}</p>
           <p>연결된 변수: {connectedVariables.map((n) => n.fields.variableName || n.title).join(", ") || "(없음)"}</p>
           <p style={{ color: "#666" }}>조건 블록은 연결된 변수마다 자동으로 생긴다.</p>
+          {node.triggerConditions && node.triggerConditions.length > 0 && (
+            <div>
+              <p style={{ margin: "6px 0 2px" }}>가져온 조건 (읽기 전용 — 이 앱에서는 고칠 수 없다):</p>
+              <ul style={{ margin: 0, paddingLeft: 16 }}>
+                {node.triggerConditions.map((c, i) => (
+                  <li key={i}>
+                    {c.variableName} ({c.variableType}) {c.numberCondition}{" "}
+                    {c.variableType === "number"
+                      ? c.numberValue
+                      : c.variableType === "boolean"
+                        ? String(c.booleanValue)
+                        : `"${c.stringValue}"`}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
       )}
 
