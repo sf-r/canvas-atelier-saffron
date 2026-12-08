@@ -2,7 +2,11 @@
 // MCP update_advanced_settings와 같은 항목들. MCP를 직접 호출하지 않는다.
 // 앱 안에만 저장하고 JSON 내보내기(export v2)에 들어간다.
 
-import { ADVANCED_SETTING_TEXT, DEFAULT_ADVANCED_SETTINGS } from "../lib/advancedSettings";
+import {
+  ADVANCED_SETTING_TEXT,
+  DEFAULT_ADVANCED_SETTINGS,
+  storyCoreContextLimit,
+} from "../lib/advancedSettings";
 import type { AdvancedSettings } from "../lib/advancedSettings";
 
 interface Props {
@@ -81,9 +85,19 @@ export default function AdvancedSettingsDialog({ settings, onChange, onClose }: 
             style={{ width: 80, padding: 4 }}
           />
           <span style={{ fontSize: 13, marginLeft: 8 }}>
-            {settings.promptInputExpansionSteps === 0
-              ? "OFF"
-              : `${settings.promptInputExpansionSteps}단계 (중요 정보 한도 ${4300 + settings.promptInputExpansionSteps * 1200}토큰)`}
+            {settings.promptInputExpansionSteps === 0 ? "OFF" : `${settings.promptInputExpansionSteps}단계`}{" "}
+            (중요 정보 한도{" "}
+            {storyCoreContextLimit(
+              settings.promptInputExpansionSteps,
+              settings.disableDynamicMemory,
+              settings.disableAutoPlotCompression,
+              settings.disableMacroPromptInjections,
+              settings.disableDefaultContentPolicy,
+              settings.disableNarrativeInstructions,
+              settings.disableEmotionImageCue,
+              settings.disableSituationImageCue,
+            )}
+            토큰)
           </span>
         </div>
 

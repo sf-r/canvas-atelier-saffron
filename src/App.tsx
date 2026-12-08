@@ -244,7 +244,7 @@ export default function App() {
   /** 내보내기 버튼: 검증부터 하고, 결과를 대화상자로 보여준다. 오류가 있으면 막힌다. */
   function handleExportClick() {
     setExportValidation(
-      validateCanvas(nodes, connections, storyCoreContextLimit(advancedSettings.promptInputExpansionSteps)),
+      validateCanvas(nodes, connections, storyCoreContextLimit(advancedSettings.promptInputExpansionSteps, advancedSettings.disableDynamicMemory, advancedSettings.disableAutoPlotCompression, advancedSettings.disableMacroPromptInjections, advancedSettings.disableDefaultContentPolicy, advancedSettings.disableNarrativeInstructions, advancedSettings.disableEmotionImageCue, advancedSettings.disableSituationImageCue)),
     );
   }
 
@@ -524,7 +524,7 @@ export default function App() {
             nodes={nodes}
             connections={connections}
             commonTemplate={commonTemplate}
-            storyCoreContextLimit={storyCoreContextLimit(advancedSettings.promptInputExpansionSteps)}
+            storyCoreContextLimit={storyCoreContextLimit(advancedSettings.promptInputExpansionSteps, advancedSettings.disableDynamicMemory, advancedSettings.disableAutoPlotCompression, advancedSettings.disableMacroPromptInjections, advancedSettings.disableDefaultContentPolicy, advancedSettings.disableNarrativeInstructions, advancedSettings.disableEmotionImageCue, advancedSettings.disableSituationImageCue)}
             onChange={(updated) => setNodes((prev) => prev.map((n) => (n.uid === updated.uid ? updated : n)))}
             onDeleteNode={deleteNode}
             onDeleteConnection={deleteConnection}
@@ -533,7 +533,7 @@ export default function App() {
             template={commonTemplate}
             storyNodeCount={storyNodes.length}
             outdatedCount={outdatedStoryCount}
-            storyCoreContextLimit={storyCoreContextLimit(advancedSettings.promptInputExpansionSteps)}
+            storyCoreContextLimit={storyCoreContextLimit(advancedSettings.promptInputExpansionSteps, advancedSettings.disableDynamicMemory, advancedSettings.disableAutoPlotCompression, advancedSettings.disableMacroPromptInjections, advancedSettings.disableDefaultContentPolicy, advancedSettings.disableNarrativeInstructions, advancedSettings.disableEmotionImageCue, advancedSettings.disableSituationImageCue)}
             onChange={setCommonTemplate}
             onApplyClick={() => setApplyOpen(true)}
           />
