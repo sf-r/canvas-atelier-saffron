@@ -1,10 +1,12 @@
 // 캔버스 아틀리에 — 캔버스 핵심 화면.
-// 노드 생성/배치/연결/토큰 계산/상세 편집 + 오른쪽 공통 스토리 패널 + 개인 AI 연결. 로컬 전용 (서버 저장 없음).
+// 노드 생성/배치/연결/토큰 계산/상세 편집 + 오른쪽 공통 스토리 패널 + 개인 AI 연결 + NAI 팝업.
 // NAI 팝업 실구현, JSON 가져오기/내보내기는 아직 안 만든다.
 
 import { useEffect, useMemo, useState } from "react";
 import { NODE_TYPES, NODE_TYPE_LIST } from "./lib/nodeTypes";
-import { DEFAULT_SETTINGS } from "./lib/settings";
+import { loadSettings, saveSettings } from "./lib/settings";
+import { pickImageFolder } from "./lib/naiSave";
+import { NAI_TAGS_MESSAGE } from "./lib/nai";
 import CanvasBoard from "./components/CanvasBoard";
 import type { PendingOutput } from "./components/NodeCard";
 import DetailPanel from "./components/DetailPanel";
@@ -55,8 +57,7 @@ export default function App() {
   const [selectedConnectionId, setSelectedConnectionId] = useState<string | null>(null);
   const [pendingOutput, setPendingOutput] = useState<PendingOutput | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [naiOpen, setNaiOpen] = useState(false);
-  const [imageSaveFolder, setImageSaveFolder] = useState(DEFAULT_SETTINGS.imageSaveFolder);
+  const [imageSaveFolder, setImageSaveFolder] = useState(() => loadSettings().imageSaveFolder);
   const [commonTemplate, setCommonTemplate] = useState<CommonTemplate>(() =>
     loadCommonTemplate(),
   );
@@ -73,6 +74,39 @@ export default function App() {
   useEffect(() => {
     saveCommonTemplate(commonTemplate);
   }, [commonTemplate]);
+
+  // 이미지 저장 폴더 설정도 브라우저 로컬에만 저장한다.
+  useEffect(() => {
+    saveSettings({ imageSaveFolder });
+  }, [imageSaveFolder]);
+
+  // NAI 팝업 창에서 보낸 태그를 받는다: 선택한 이미지 노드의 태그로 넣고,
+  // 선택한 노드가 이미지 노드가 아니면 새 이미지 노드를 만든다.
+  // 실제 이미지는 Rplay에서 넣는다 (images[]는 빈 배열 유지).
+  useEffect(() => {
+    function onMessage(e: MessageEvent) {
+      if (e.origin !== window.location.origin) return;
+      const data = e.data as { type?: string; tags?: string[] } | null;
+      if (!data || data.type !== NAI_TAGS_MESSAGE || !Array.isArray(data.tags)) return;
+      const tags = data.tags.filter((t): t is string => typeof t === "string" && t.trim() !== "");
+      if (tags.length === 0) return;
+      setNodes((prev) => {
+        const target = prev.find((n) => n.uid === selectedNodeId && n.type === "image");
+        if (target) {
+          const merged = Array.from(new Set([...target.tags, ...tags]));
+          return prev.map((n) => (n.uid === target.uid ? { ...n, tags: merged } : n));
+        }
+        const hashes = new Set(prev.map((n) => n.hash));
+        const node = createNode("image", 80 + (prev.length % 5) * 240, 80 + Math.floor(prev.length / 5) * 220, hashes);
+        node.tags = tags;
+        return [...prev, node];
+      });
+      setNotice({ text: `NAI 태그 ${tags.length}개를 이미지 노드에 넣었다.`, kind: "ok" });
+    }
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedNodeId]);
 
   const validTargets = useMemo(() => {
     const set = new Set<string>();
@@ -161,6 +195,29 @@ export default function App() {
       ),
     );
     setNotice({ text: "AI 결과를 공통 패널에 넣었다.", kind: "ok" });
+  }
+
+  /** NAI 팝업을 별도 창으로 연다 (nais3처럼 캔버스 작업 중에 옆에 띄워 둔다). */
+  function openNaiPopup() {
+    const popup = window.open(
+      "nai.html",
+      "canvas-atelier-nai",
+      "width=1120,height=820,menubar=no,toolbar=no,location=no",
+    );
+    if (!popup) {
+      setNotice({ text: "팝업이 막혔다. 브라우저의 팝업 차단을 해제해 주세요.", kind: "error" });
+    }
+  }
+
+  /** 이미지 저장 폴더를 고른다. Tauri면 폴더 선택 창, 웹이면 직접 입력이다. */
+  async function chooseImageFolder() {
+    const picked = await pickImageFolder();
+    if (picked) {
+      setImageSaveFolder(picked);
+      setNotice({ text: `이미지 저장 폴더를 ${picked}(으)로 정했다.`, kind: "ok" });
+    } else if (!picked) {
+      setNotice({ text: "웹에서는 폴더를 직접 고를 수 없다. 아래 칸에 폴더 경로를 적어 주세요 (데스크톱 앱에서 저장할 때 쓴다).", kind: "ok" });
+    }
   }
 
   function moveNode(uid: string, x: number, y: number) {
@@ -284,7 +341,7 @@ export default function App() {
           >
             선택 삭제
           </button>
-          <button onClick={() => setNaiOpen(true)}>NAI 열기</button>
+          <button onClick={openNaiPopup}>NAI 열기</button>
         </div>
       </header>
 
@@ -389,40 +446,21 @@ export default function App() {
           <div style={{ borderTop: "1px solid #ccc", padding: 12 }}>
             <h3 style={{ fontSize: 14, marginTop: 0 }}>이미지 저장 폴더</h3>
             <p style={{ margin: "4px 0", fontSize: 13 }}>현재: {imageSaveFolder ? imageSaveFolder : "(미지정)"}</p>
-            <button
-              onClick={() => {
-                setImageSaveFolder(imageSaveFolder);
-                alert("폴더 선택 (준비 중)");
-              }}
-            >
-              폴더 선택 (준비 중)
-            </button>
+            <button onClick={() => void chooseImageFolder()}>폴더 선택</button>
+            <input
+              type="text"
+              value={imageSaveFolder}
+              onChange={(e) => setImageSaveFolder(e.target.value)}
+              placeholder="폴더 경로 (예: C:\Users\이름\Pictures\CanvasAtelier)"
+              style={{ display: "block", width: "100%", boxSizing: "border-box", marginTop: 6, padding: 4 }}
+            />
             <p style={{ color: "#666", fontSize: 12 }}>
-              생성된 이미지는 지정한 본인 컴퓨터 폴더에 자동 저장된다. 서버 업로드가 아니다.
+              생성된 이미지는 지정한 본인 컴퓨터 폴더에 자동 저장된다 (데스크톱 앱). 웹에서는
+              다운로드로 저장된다. 서버 업로드가 아니다.
             </p>
           </div>
         </aside>
       </div>
-
-      {naiOpen && (
-        <div
-          style={{
-            position: "fixed",
-            top: 60,
-            right: 16,
-            width: 360,
-            height: 480,
-            border: "1px solid #333",
-            background: "#fff",
-            padding: 16,
-            boxShadow: "0 4px 16px rgba(0,0,0,0.3)",
-          }}
-        >
-          <h2 style={{ fontSize: 16, marginTop: 0 }}>NAI 팝업 (준비 중)</h2>
-          <p style={{ color: "#666" }}>이미지 생성 + 디렉터 도구 자리. 나중에 별도 팝업 창으로 연다.</p>
-          <button onClick={() => setNaiOpen(false)}>닫기</button>
-        </div>
-      )}
 
       {applyOpen && (
         <ApplyCommonDialog

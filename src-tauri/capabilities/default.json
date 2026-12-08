@@ -1,0 +1,1 @@
+{"$schema":"../gen/schemas/capabilities.json","description":"Capabilities for the main window: dialog and filesystem access for saving generated images to the user's own folder.","identifier":"default","permissions":["core:default","dialog:default","fs:default"],"windows":["main"]}
