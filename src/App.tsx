@@ -1,6 +1,6 @@
 // 캔버스 아틀리에 — 캔버스 핵심 화면.
-// 노드 생성/배치/연결/토큰 계산/상세 편집 + 오른쪽 공통 스토리 패널. 로컬 전용 (서버 저장 없음).
-// AI 연결, NAI 팝업 실구현, JSON 가져오기/내보내기는 아직 안 만든다.
+// 노드 생성/배치/연결/토큰 계산/상세 편집 + 오른쪽 공통 스토리 패널 + 개인 AI 연결. 로컬 전용 (서버 저장 없음).
+// NAI 팝업 실구현, JSON 가져오기/내보내기는 아직 안 만든다.
 
 import { useEffect, useMemo, useState } from "react";
 import { NODE_TYPES, NODE_TYPE_LIST } from "./lib/nodeTypes";
@@ -10,6 +10,7 @@ import type { PendingOutput } from "./components/NodeCard";
 import DetailPanel from "./components/DetailPanel";
 import CommonPanel from "./components/CommonPanel";
 import ApplyCommonDialog from "./components/ApplyCommonDialog";
+import AiPanel from "./components/AiPanel";
 import { createNode, nodeTotalTokens, outputTypeOf } from "./lib/canvas";
 import type { CanvasConnection, CanvasNode } from "./lib/canvas";
 import { canConnect, inputAccepts } from "./lib/validation";
@@ -18,6 +19,7 @@ import {
   applyCommonToNode,
   isCommonOutdated,
   loadCommonTemplate,
+  makeCommonTemplate,
   saveCommonTemplate,
   snapshotCommon,
   splitMergedStoryField,
@@ -138,6 +140,27 @@ export default function App() {
       }),
     );
     setNotice({ text: "비교화면 내용을 노드에 적용했다.", kind: "ok" });
+  }
+
+  /** AI 결과를 노드의 한 칸에 넣는다 (스토리 노드는 자기만의 부분에 들어간다). */
+  function handleApplyAiToNode(uid: string, field: string, text: string) {
+    setNodes((prev) =>
+      prev.map((n) =>
+        n.uid === uid ? { ...n, fields: { ...n.fields, [field]: text } } : n,
+      ),
+    );
+    setNotice({ text: "AI 결과를 노드에 넣었다.", kind: "ok" });
+  }
+
+  /** AI 결과를 오른쪽 공통 패널의 한 칸에 넣는다 (해시도 다시 계산한다). */
+  function handleApplyAiToCommon(field: "coreContext" | "text", text: string) {
+    setCommonTemplate((prev) =>
+      makeCommonTemplate(
+        field === "coreContext" ? text : prev.coreContext,
+        field === "text" ? text : prev.text,
+      ),
+    );
+    setNotice({ text: "AI 결과를 공통 패널에 넣었다.", kind: "ok" });
   }
 
   function moveNode(uid: string, x: number, y: number) {
@@ -356,6 +379,12 @@ export default function App() {
             outdatedCount={outdatedStoryCount}
             onChange={setCommonTemplate}
             onApplyClick={() => setApplyOpen(true)}
+          />
+          <AiPanel
+            selectedNode={selectedNode}
+            commonTemplate={commonTemplate}
+            onApplyToNode={handleApplyAiToNode}
+            onApplyToCommon={handleApplyAiToCommon}
           />
           <div style={{ borderTop: "1px solid #ccc", padding: 12 }}>
             <h3 style={{ fontSize: 14, marginTop: 0 }}>이미지 저장 폴더</h3>
