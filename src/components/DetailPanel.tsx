@@ -11,12 +11,16 @@ import {
 } from "../lib/canvas";
 import { reachableVariableCount } from "../lib/validation";
 import { countTokens } from "../lib/tokenizer";
+import { effectiveStoryField } from "../lib/commonPanel";
+import type { CommonTemplate } from "../lib/commonPanel";
 import type { CanvasConnection, CanvasNode, CanvasNodeEntry } from "../lib/canvas";
 
 interface Props {
   node: CanvasNode | null;
   nodes: CanvasNode[];
   connections: CanvasConnection[];
+  /** 오른쪽 공통 패널의 지금 공통 (스토리 노드의 적용 상태와 비교하는 용도). */
+  commonTemplate?: CommonTemplate | null;
   onChange: (node: CanvasNode) => void;
   onDeleteNode: (uid: string) => void;
   onDeleteConnection: (uid: string) => void;
@@ -91,8 +95,46 @@ export default function DetailPanel(props: Props) {
         </button>
       </div>
       <p style={{ fontSize: 12, color: "#666", margin: "4px 0" }}>
-        전체 {total.count}토큰{total.exact ? " (o200k_base)" : " (추정치)"} · hash {node.hash}
+        전체 {total.count}토큰{total.exact ? " (o200k_base)" : " (추정치) "} · hash {node.hash}
       </p>
+
+      {node.type === "story" && (
+        <div
+          style={{
+            fontSize: 12,
+            border: "1px solid #ddd",
+            background: "#fafafa",
+            padding: 8,
+            margin: "8px 0",
+          }}
+        >
+          <strong>적용된 공통 부분</strong>
+          <p style={{ margin: "4px 0", color: "#666" }}>
+            이 노드의 중요 정보 / 전체 스토리는 [적용된 공통 부분] + [자기만의 부분]으로
+            나뉜다. 아래에서 고치는 건 자기만의 부분만이며, 오른쪽 공통 패널은 바뀌지
+            않는다. 오른쪽 패널을 고쳐도 이 노드는 적용하기를 눌러야 바뀐다.
+          </p>
+          <p style={{ margin: "4px 0" }}>
+            공통 해시: {node.appliedCommon ? node.appliedCommon.hash : "(없음)"}
+            {props.commonTemplate &&
+              (!node.appliedCommon || node.appliedCommon.hash !== props.commonTemplate.hash) && (
+                <span style={{ color: "#c00" }}> — 오른쪽 공통과 다르다 (적용하기 필요)</span>
+              )}
+          </p>
+          <details>
+            <summary>적용된 공통 중요 정보 보기</summary>
+            <pre style={{ whiteSpace: "pre-wrap", margin: "4px 0" }}>
+              {node.appliedCommon?.coreContext || "(없음)"}
+            </pre>
+          </details>
+          <details>
+            <summary>적용된 공통 전체 스토리 보기</summary>
+            <pre style={{ whiteSpace: "pre-wrap", margin: "4px 0" }}>
+              {node.appliedCommon?.text || "(없음)"}
+            </pre>
+          </details>
+        </div>
+      )}
 
       <label style={{ display: "block", fontSize: 12, marginBottom: 8 }}>
         표시 제목
@@ -125,11 +167,19 @@ export default function DetailPanel(props: Props) {
       {FIELD_DEFS[node.type].map((fd) => {
         const value = node.fields[fd.key] ?? "";
         const limit = fd.tokenLimit;
-        const count = fd.options || fd.key === "name" || fd.key === "aliases" ? null : countTokens(value);
+        // 스토리 노드의 중요 정보/전체 스토리는 합쳐진 내용으로 토큰을 센다.
+        const countedText =
+          node.type === "story" && (fd.key === "coreContext" || fd.key === "text")
+            ? effectiveStoryField(node, fd.key as "coreContext" | "text")
+            : value;
+        const count = fd.options || fd.key === "name" || fd.key === "aliases" ? null : countTokens(countedText);
         const over = limit !== undefined && count !== null && count.count > limit;
         return (
           <label key={fd.key} style={{ display: "block", fontSize: 12, margin: "10px 0" }}>
             {fd.label}
+            {node.type === "story" && (fd.key === "coreContext" || fd.key === "text")
+              ? " (자기만의 부분)"
+              : ""}
             {limit !== undefined && count !== null && (
               <span style={{ color: over ? "#c00" : "#666" }}>
                 {" "}
