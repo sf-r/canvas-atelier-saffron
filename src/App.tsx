@@ -85,7 +85,8 @@ export default function App() {
     [storyNodes, commonTemplate],
   );
 
-  // 공통 템플릿은 브라우저 로컬에만 저장한다. 노드에는 자동으로 반영되지 않는다.
+  // 공통 템플릿은 세션 동안만 저장한다 (sessionStorage). 앱을 껐다 켜면 비워진다.
+  // 노드에는 자동으로 반영되지 않는다.
   useEffect(() => {
     saveCommonTemplate(commonTemplate);
   }, [commonTemplate]);
