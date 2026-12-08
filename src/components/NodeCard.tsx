@@ -5,8 +5,12 @@ import { useMemo, useRef } from "react";
 import { NODE_TYPES } from "../lib/nodeTypes";
 import {
   NODE_CARD_WIDTH,
+  NODE_PORTS_TOP,
+  NODE_PREVIEW_HEIGHT,
+  NODE_TYPE_LABEL_HEIGHT,
   inputPortsOf,
   nodeDisplayName,
+  nodePreviewText,
   nodeTotalTokens,
   outputPortsOf,
 } from "../lib/canvas";
@@ -47,7 +51,8 @@ export default function NodeCard(props: Props) {
   const inputs = inputPortsOf(node);
   const outputs = outputPortsOf(node, nodes, connections);
   const rowCount = Math.max(inputs.length, outputs.length, 1);
-  const cardHeight = 30 + rowCount * 20 + 8;
+  const cardHeight = NODE_PORTS_TOP + rowCount * 20 + 6;
+  const preview = nodePreviewText(node);
 
   function onHeaderPointerDown(e: React.PointerEvent) {
     if (e.button !== 0) return;
@@ -59,7 +64,7 @@ export default function NodeCard(props: Props) {
       if (!d) return;
       props.onMove(
         node.uid,
-        Math.max(0, d.origX + (ev.clientX - d.startX)),
+        Math.max(100, d.origX + (ev.clientX - d.startX)),
         Math.max(0, d.origY + (ev.clientY - d.startY)),
       );
     };
@@ -105,6 +110,7 @@ export default function NodeCard(props: Props) {
         fontSize: 12,
         userSelect: "none",
         boxShadow: "0 1px 4px rgba(0,0,0,0.2)",
+        overflow: "visible",
       }}
     >
       <div
@@ -137,68 +143,138 @@ export default function NodeCard(props: Props) {
           {total.count}tk{total.exact ? "" : "~"}
         </span>
       </div>
-      <div style={{ fontSize: 11, color: "#666", padding: "1px 8px 0" }}>{def.label}</div>
-      <div style={{ display: "flex", justifyContent: "space-between", padding: "2px 0" }}>
-        <div>
-          {inputs.map((p) => {
-            const key = `${node.uid}:${p.port}`;
-            const valid = props.validTargets.has(key);
-            return (
-              <div key={p.port} style={{ display: "flex", alignItems: "center", gap: 4, height: 20, paddingLeft: 2 }}>
-                <button
-                  type="button"
-                  data-port-node={node.uid}
-                  data-port-name={p.port}
-                  data-port-dir="input"
-                  title={`${p.port} (받는 타입: ${p.accepts.join(", ")})`}
-                  aria-label={`입력 포트 ${p.port}`}
-                  style={portStyle(false, valid)}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    props.onInputClick(node.uid, p.port);
-                  }}
-                />
-                <span style={{ fontSize: 11 }}>{p.port}</span>
-              </div>
-            );
-          })}
-        </div>
-        <div>
-          {outputs.map((p) => {
-            const isPending =
-              props.pendingOutput?.nodeId === node.uid && props.pendingOutput?.port === p.port;
-            return (
-              <div
-                key={p.port}
-                style={{ display: "flex", alignItems: "center", gap: 4, height: 20, paddingRight: 2, justifyContent: "flex-end" }}
-              >
-                <span style={{ fontSize: 11 }}>{p.port}</span>
-                <button
-                  type="button"
-                  data-port-node={node.uid}
-                  data-port-name={p.port}
-                  data-port-dir="output"
-                  title={`${p.port} (보내는 타입: ${p.type}) — 드래그하거나 클릭해서 연결`}
-                  aria-label={`출력 포트 ${p.port}`}
-                  style={portStyle(isPending, false)}
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    props.onOutputPointerDown(node.uid, p.port, e);
-                  }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    props.onOutputClick(node.uid, p.port);
-                  }}
-                />
-              </div>
-            );
-          })}
-          {outputs.length === 0 && (
-            <div style={{ fontSize: 11, color: "#999", paddingRight: 6, height: 20 }}>(출력 없음)</div>
-          )}
-        </div>
+      <div
+        style={{
+          fontSize: 11,
+          color: "#666",
+          padding: "1px 8px 0",
+          height: NODE_TYPE_LABEL_HEIGHT,
+          lineHeight: "15px",
+          overflow: "hidden",
+        }}
+      >
+        {def.label}
       </div>
+      <div
+        style={{
+          height: NODE_PREVIEW_HEIGHT,
+          margin: "2px 8px 0",
+          fontSize: 11,
+          lineHeight: "14px",
+          color: preview ? "#444" : "#aaa",
+          overflow: "hidden",
+          display: "-webkit-box",
+          WebkitLineClamp: 3,
+          WebkitBoxOrient: "vertical",
+          wordBreak: "break-word",
+        }}
+      >
+        {preview || "(내용 없음)"}
+      </div>
+      {/* 포트: 점은 카드 경계선에 걸치고, 이름 라벨은 카드 바깥으로 나간다 */}
+      {inputs.map((p, i) => {
+        const key = `${node.uid}:${p.port}`;
+        const valid = props.validTargets.has(key);
+        return (
+          <div
+            key={p.port}
+            style={{ position: "absolute", left: 0, top: NODE_PORTS_TOP + i * 20, height: 20, width: 0 }}
+          >
+            <button
+              type="button"
+              data-port-node={node.uid}
+              data-port-name={p.port}
+              data-port-dir="input"
+              title={`${p.port} (받는 타입: ${p.accepts.join(", ")})`}
+              aria-label={`입력 포트 ${p.port}`}
+              style={{ ...portStyle(false, valid), position: "absolute", left: -7, top: 4 }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                props.onInputClick(node.uid, p.port);
+              }}
+            />
+            <span
+              style={{
+                position: "absolute",
+                left: -12,
+                top: 2,
+                transform: "translateX(-100%)",
+                whiteSpace: "nowrap",
+                fontSize: 11,
+                color: "#333",
+                background: "rgba(255,255,255,0.9)",
+                border: "1px solid #ddd",
+                borderRadius: 3,
+                padding: "0 4px",
+                pointerEvents: "none",
+              }}
+            >
+              {p.port}
+            </span>
+          </div>
+        );
+      })}
+      {outputs.map((p, i) => {
+        const isPending =
+          props.pendingOutput?.nodeId === node.uid && props.pendingOutput?.port === p.port;
+        return (
+          <div
+            key={p.port}
+            style={{ position: "absolute", right: 0, top: NODE_PORTS_TOP + i * 20, height: 20, width: 0 }}
+          >
+            <button
+              type="button"
+              data-port-node={node.uid}
+              data-port-name={p.port}
+              data-port-dir="output"
+              title={`${p.port} (보내는 타입: ${p.type}) — 드래그하거나 클릭해서 연결`}
+              aria-label={`출력 포트 ${p.port}`}
+              style={{ ...portStyle(isPending, false), position: "absolute", right: -7, top: 4 }}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                props.onOutputPointerDown(node.uid, p.port, e);
+              }}
+              onClick={(e) => {
+                e.stopPropagation();
+                props.onOutputClick(node.uid, p.port);
+              }}
+            />
+            <span
+              style={{
+                position: "absolute",
+                right: -12,
+                top: 2,
+                transform: "translateX(100%)",
+                whiteSpace: "nowrap",
+                fontSize: 11,
+                color: "#333",
+                background: "rgba(255,255,255,0.9)",
+                border: "1px solid #ddd",
+                borderRadius: 3,
+                padding: "0 4px",
+                pointerEvents: "none",
+              }}
+            >
+              {p.port}
+            </span>
+          </div>
+        );
+      })}
+      {outputs.length === 0 && (
+        <div
+          style={{
+            position: "absolute",
+            right: 6,
+            top: NODE_PORTS_TOP,
+            fontSize: 11,
+            color: "#999",
+            height: 20,
+          }}
+        >
+          (출력 없음)
+        </div>
+      )}
     </div>
   );
 }

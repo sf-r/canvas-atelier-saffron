@@ -154,7 +154,7 @@ export default function App() {
     // 새 스토리 노드는 지금 공통이 맨 앞에 붙은 채로 시작한다.
     const node = createNode(
       type,
-      Math.max(0, px - 104),
+      Math.max(100, px - 104),
       Math.max(0, py - 15),
       hashes,
       type === "story" ? snapshotCommon(commonTemplate) : undefined,
@@ -309,7 +309,7 @@ export default function App() {
       });
       return sorted.map((n, i) => ({
         ...n,
-        x: 80 + (i % 4) * 280,
+        x: 120 + (i % 4) * 280,
         y: 80 + Math.floor(i / 4) * 220,
       }));
     });
