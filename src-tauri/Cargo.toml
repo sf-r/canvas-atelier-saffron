@@ -1,0 +1,17 @@
+[package]
+name = "canvas-atelier-saffron"
+version = "0.0.1"
+description = "캔버스 아틀리에 (by saffron) — StoryChat canvas work environment + NAI tools, standalone browser-local app"
+authors = ["saffron"]
+license = "MIT"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2.0", features = [] }
+
+[dependencies]
+tauri = { version = "2.0", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# tauri-plugin-updater = "2"  # 나중에 활성화 (업데이트 서버 URL과 함께).
+# 지금은 설정 자리만 마련한다. 자동 업데이트가 아니라 알림 + 사용자 선택 방식이다.
