@@ -1,7 +1,12 @@
-// Director 도구 탭 — 브라우저 로컬 무료 도구만.
-// nais3-personal의 디렉터 모드(src/renderer/src/components/director-mode.tsx) 로컬 그룹을 참고했다:
-// 자동 검열, 모자이크, 픽셀화, 메타데이터 제거, 알파 깨기, 아티스트 태그.
-// AI 디렉터 툴(Anlas 사용)은 넣지 않는다. 파일은 내 컴퓨터에서만 불러온다.
+// Director 도구 탭 — 로컬 무료 도구 + Anlas를 쓰는 AI 도구.
+// nais3-personal의 디렉터 모드(src/renderer/src/components/director-mode.tsx)와 동일:
+// - AI 그룹: 업스케일(V5), 배경 제거, 라인아트, 스케치, 컬러라이즈, 표정 변경, 잡티 제거,
+//   말풍선 유지 잡티 제거. augment-image / upscale 엔드포인트 직접 호출.
+// - 로컬(무료) 그룹: 자동 검열, 모자이크, 픽셀화, 메타데이터 제거, 알파 깨기, 아티스트 태그.
+// - 실행 방식: 클릭은 선택, 더블클릭은 바로 실행. '즉시 실행'을 켜면 클릭 한 번에 실행.
+//   하단 실행 버튼으로 실행한다 — 실수 클릭으로 Anlas가 나가지 않게.
+// - AI 도구는 이미지를 NovelAI 서버로 보내고 Anlas가 차감된다. 실행 전에 예상 비용을
+//   칩(-N / 무료)으로 보여준다. 파일은 내 컴퓨터에서만 불러온다.
 
 import { useEffect, useRef, useState } from "react";
 import {
@@ -15,10 +20,23 @@ import {
 import type { LoadedImage, Rect } from "../lib/director";
 import { loadArtistTags, mergeTags, parseTags, saveArtistTags, tagsForPrompt } from "../lib/artistTags";
 import { saveImageBlob, saveMethodLabel } from "../lib/naiSave";
+import {
+  DIRECTOR_AI_TOOLS,
+  DIRECTOR_EMOTIONS,
+  UPSCALE_ANLAS_COST,
+  directorAugmentCost,
+  runDirectorAugment,
+  upscaleNaiImage,
+  type DirectorAiMethod,
+  type DirectorAiToolId,
+  type DirectorEmotion,
+} from "../lib/naiDirector";
+import { NaiError } from "../lib/nai";
 
-type DirectorTool = "auto-censor" | "mosaic" | "pixelate" | "strip-meta" | "alpha-break" | "artist-tags";
+type LocalTool = "auto-censor" | "mosaic" | "pixelate" | "strip-meta" | "alpha-break" | "artist-tags";
+type DirectorTool = DirectorAiToolId | LocalTool;
 
-const TOOL_LABELS: { id: DirectorTool; label: string; desc: string }[] = [
+const LOCAL_TOOL_LABELS: { id: LocalTool; label: string; desc: string }[] = [
   { id: "auto-censor", label: "자동 검열", desc: "피부색 영역을 찾아 모자이크 (휴리스틱 — 완벽하지 않음)" },
   { id: "mosaic", label: "모자이크", desc: "붓으로 칠한 곳만 모자이크" },
   { id: "pixelate", label: "픽셀화", desc: "이미지 전체를 픽셀화" },
@@ -27,11 +45,31 @@ const TOOL_LABELS: { id: DirectorTool; label: string; desc: string }[] = [
   { id: "artist-tags", label: "아티스트 태그", desc: "태그 목록을 두고 생성 프롬프트에 붙이기" },
 ];
 
+const AI_TOOL_IDS: DirectorAiToolId[] = DIRECTOR_AI_TOOLS.map((t) => t.id);
+
+function isAiTool(id: DirectorTool): id is DirectorAiToolId {
+  return (AI_TOOL_IDS as string[]).includes(id);
+}
+
+const INSTANT_RUN_KEY = "canvas-atelier-director-instant-run";
+
+function loadInstantRun(): boolean {
+  try {
+    return localStorage.getItem(INSTANT_RUN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 interface DirectorToolsProps {
   image: LoadedImage | null;
   saveFolder: string;
   onImageChange: (img: LoadedImage) => void;
   onAppendToPrompt: (text: string) => void;
+  /** 생성 탭에서 입력한 NAI 토큰 (AI 도구 실행에 쓴다). */
+  naiToken: string;
+  /** Opus 구독 여부 (AI 도구 예상 비용 계산에 쓴다). */
+  isOpus: boolean;
 }
 
 function dataUrlToBlob(dataUrl: string): Promise<Blob> {
@@ -54,8 +92,43 @@ function toLoadedImage(dataUrl: string, name: string): Promise<LoadedImage> {
   });
 }
 
+/** 예상 Anlas 칩 — 0=무료(초록), >0=빨간 -N, null=표시 안 함 (nais3 CostChip과 동일). */
+function CostChip({ cost }: { cost: number | null }) {
+  if (cost == null) return null;
+  return cost === 0 ? (
+    <span
+      style={{
+        flexShrink: 0,
+        borderRadius: 4,
+        background: "#e6f4ea",
+        color: "#1e7e34",
+        padding: "1px 6px",
+        fontSize: 11,
+        fontWeight: 600,
+      }}
+    >
+      무료
+    </span>
+  ) : (
+    <span
+      style={{
+        flexShrink: 0,
+        borderRadius: 4,
+        background: "#fdecea",
+        color: "#a00",
+        padding: "1px 6px",
+        fontSize: 11,
+        fontWeight: 600,
+        fontFamily: "monospace",
+      }}
+    >
+      -{cost}
+    </span>
+  );
+}
+
 export default function DirectorTools(props: DirectorToolsProps) {
-  const { image, saveFolder, onImageChange, onAppendToPrompt } = props;
+  const { image, saveFolder, onImageChange, onAppendToPrompt, naiToken, isOpus } = props;
   const [tool, setTool] = useState<DirectorTool>("auto-censor");
   const [history, setHistory] = useState<LoadedImage[]>(image ? [image] : []);
   const [historyIdx, setHistoryIdx] = useState(0);
@@ -69,6 +142,15 @@ export default function DirectorTools(props: DirectorToolsProps) {
   const [tagInput, setTagInput] = useState("");
   const [tags, setTags] = useState<string[]>(() => loadArtistTags());
   const [dragOver, setDragOver] = useState(false);
+  // AI 도구 옵션은 툴별로 따로 — 툴끼리 값 공유 안 되게 (nais3와 동일).
+  const [colorizeOpt, setColorizeOpt] = useState({ prompt: "", defry: 0 });
+  const [emotionOpt, setEmotionOpt] = useState<{ emotion: DirectorEmotion; prompt: string; defry: number }>({
+    emotion: "neutral",
+    prompt: "",
+    defry: 0,
+  });
+  // 클릭 한 번에 바로 실행 (기본 off — 고른 뒤 하단 버튼으로 실행).
+  const [instantRun, setInstantRun] = useState<boolean>(() => loadInstantRun());
 
   const stageRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<HTMLCanvasElement>(null);
@@ -163,6 +245,87 @@ export default function DirectorTools(props: DirectorToolsProps) {
     setDetected(null);
     setPainted(new Set());
     setMessage({ text: doneText, kind: "ok" });
+  }
+
+  // ---- AI 도구 예상 비용 (nais3 costOf와 동일) ----
+  function costOf(id: DirectorTool): number | null {
+    if (!isAiTool(id)) return 0;
+    if (!current) return null;
+    if (id === "upscale") return UPSCALE_ANLAS_COST;
+    return directorAugmentCost(id as DirectorAiMethod, current.width, current.height, isOpus);
+  }
+
+  const selectedCost = costOf(tool);
+
+  async function runAiTool(id: DirectorAiToolId) {
+    if (!current || busy) return;
+    if (!naiToken.trim()) {
+      setMessage({ text: "NAI 토큰을 먼저 입력해 주세요 (생성 탭에서 입력).", kind: "error" });
+      return;
+    }
+    const cost = costOf(id);
+    setBusy(true);
+    setMessage(null);
+    try {
+      let base64: string;
+      if (id === "upscale") {
+        base64 = await upscaleNaiImage(naiToken, current.base64);
+      } else {
+        const opts =
+          id === "colorize"
+            ? {
+                ...(colorizeOpt.prompt.trim() ? { prompt: colorizeOpt.prompt.trim() } : {}),
+                defry: colorizeOpt.defry,
+              }
+            : id === "emotion"
+              ? {
+                  prompt: `${emotionOpt.emotion};;${emotionOpt.prompt}`,
+                  defry: emotionOpt.defry,
+                }
+              : {};
+        base64 = await runDirectorAugment(naiToken, id, current.base64, current.width, current.height, opts);
+      }
+      const label = DIRECTOR_AI_TOOLS.find((t) => t.id === id)?.label ?? id;
+      await applyResult(
+        `data:image/png;base64,${base64}`,
+        id === "upscale" ? "_upscaled.png" : `_${id}.png`,
+        `${label}을 적용했다.${cost != null && cost > 0 ? ` (Anlas ${cost} 차감 예상)` : cost === 0 ? " (무료)" : ""}`,
+      );
+    } catch (e) {
+      setMessage({
+        text: e instanceof NaiError ? e.message : e instanceof Error ? e.message : "AI 도구 실행에 실패했다.",
+        kind: "error",
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** 도구 선택 — 즉시 실행이 켜져 있으면 AI 도구와 즉시 적용 로컬 도구는 바로 실행한다. */
+  function selectTool(id: DirectorTool) {
+    setTool(id);
+    setDetected(null);
+    if (id !== "mosaic") setPainted(new Set());
+    if (!instantRun) return;
+    if (isAiTool(id)) {
+      void runAiTool(id);
+      return;
+    }
+    if (id === "pixelate") void applyPixelate();
+    else if (id === "strip-meta") void applyStripMeta();
+    else if (id === "alpha-break") void applyBreakAlpha();
+  }
+
+  /** 더블클릭은 바로 실행 — 즉시 실행이 꺼져 있을 때의 지름길 (nais3와 동일). */
+  function runToolNow(id: DirectorTool) {
+    if (instantRun) return;
+    if (isAiTool(id)) {
+      void runAiTool(id);
+      return;
+    }
+    if (id === "pixelate") void applyPixelate();
+    else if (id === "strip-meta") void applyStripMeta();
+    else if (id === "alpha-break") void applyBreakAlpha();
   }
 
   async function runAutoCensor() {
@@ -329,11 +492,25 @@ export default function DirectorTools(props: DirectorToolsProps) {
     saveArtistTags(next);
   }
 
+  function toggleInstantRun(on: boolean) {
+    setInstantRun(on);
+    try {
+      localStorage.setItem(INSTANT_RUN_KEY, on ? "1" : "0");
+    } catch {
+      // 저장 실패는 무시한다.
+    }
+  }
+
+  const selectedAiLabel = isAiTool(tool)
+    ? DIRECTOR_AI_TOOLS.find((t) => t.id === tool)?.label ?? tool
+    : null;
+
   return (
     <div>
-      <h2 style={{ fontSize: 14, marginTop: 0 }}>Director 도구 (로컬 무료)</h2>
+      <h2 style={{ fontSize: 14, marginTop: 0 }}>Director 도구</h2>
       <p style={{ fontSize: 12, color: "#666", margin: "4px 0" }}>
-        내 컴퓨터 파일만 다룬다. 서버 업로드 없음. AI 도구(업스케일 등)는 들어 있지 않다.
+        로컬 무료 도구와 Anlas를 쓰는 AI 도구가 있다. AI 도구는 이미지를 NovelAI 서버로 보내고
+        Anlas가 차감되니, 실행 전에 칩에 뜬 예상 비용을 확인해 주세요.
       </p>
       <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginBottom: 8 }}>
         <label style={{ fontSize: 12 }}>
@@ -355,6 +532,10 @@ export default function DirectorTools(props: DirectorToolsProps) {
         <button onClick={() => void handleSaveCurrent()} disabled={!current || busy}>
           현재 이미지 저장
         </button>
+        <label style={{ fontSize: 12, display: "flex", alignItems: "center", gap: 4 }}>
+          <input type="checkbox" checked={instantRun} onChange={(e) => toggleInstantRun(e.target.checked)} />
+          클릭 한 번에 바로 실행
+        </label>
       </div>
 
       {message && (
@@ -371,29 +552,66 @@ export default function DirectorTools(props: DirectorToolsProps) {
         </p>
       )}
 
+      <h3 style={{ fontSize: 12, color: "#666", margin: "8px 0 4px" }}>AI 도구 (Anlas 사용)</h3>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 8 }}>
-        {TOOL_LABELS.map((t) => (
+        {DIRECTOR_AI_TOOLS.map((t) => (
           <button
             key={t.id}
-            onClick={() => {
-              setTool(t.id);
-              setDetected(null);
-              if (t.id !== "mosaic") setPainted(new Set());
-            }}
+            onClick={() => selectTool(t.id)}
+            onDoubleClick={() => runToolNow(t.id)}
+            title={t.desc}
             style={{
               padding: "6px 10px",
               borderRadius: 4,
               border: tool === t.id ? "2px solid #333" : "1px solid #bbb",
               background: tool === t.id ? "#eee" : "#fff",
               cursor: "pointer",
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
             }}
           >
             {t.label}
+            <CostChip cost={costOf(t.id)} />
+          </button>
+        ))}
+      </div>
+
+      <h3 style={{ fontSize: 12, color: "#666", margin: "8px 0 4px" }}>로컬 무료</h3>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 8 }}>
+        {LOCAL_TOOL_LABELS.map((t) => (
+          <button
+            key={t.id}
+            onClick={() => selectTool(t.id)}
+            onDoubleClick={() => runToolNow(t.id)}
+            title={t.desc}
+            style={{
+              padding: "6px 10px",
+              borderRadius: 4,
+              border: tool === t.id ? "2px solid #333" : "1px solid #bbb",
+              background: tool === t.id ? "#eee" : "#fff",
+              cursor: "pointer",
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+            }}
+          >
+            {t.label}
+            <CostChip cost={0} />
           </button>
         ))}
       </div>
       <p style={{ fontSize: 12, color: "#666", margin: "0 0 8px" }}>
-        {TOOL_LABELS.find((t) => t.id === tool)?.desc}
+        {isAiTool(tool)
+          ? DIRECTOR_AI_TOOLS.find((t) => t.id === tool)?.desc
+          : LOCAL_TOOL_LABELS.find((t) => t.id === tool)?.desc}
+        {isAiTool(tool) && selectedCost != null && (
+          <>
+            {" "}
+            · 예상 비용:{" "}
+            {selectedCost === 0 ? "무료" : `Anlas ${selectedCost} 차감`}
+          </>
+        )}
       </p>
 
       <div
@@ -451,6 +669,90 @@ export default function DirectorTools(props: DirectorToolsProps) {
       )}
 
       <div style={{ marginTop: 8, fontSize: 12 }}>
+        {isAiTool(tool) && (
+          <div>
+            {tool === "colorize" && (
+              <div style={{ marginBottom: 8 }}>
+                <input
+                  type="text"
+                  value={colorizeOpt.prompt}
+                  onChange={(e) => setColorizeOpt({ ...colorizeOpt, prompt: e.target.value })}
+                  placeholder="색 안내 프롬프트 (선택)"
+                  style={{ width: "100%", padding: 4, marginBottom: 4 }}
+                />
+                <label>
+                  Defry {colorizeOpt.defry}
+                  <input
+                    type="range"
+                    min={0}
+                    max={5}
+                    step={1}
+                    value={colorizeOpt.defry}
+                    onChange={(e) => setColorizeOpt({ ...colorizeOpt, defry: Number(e.target.value) })}
+                    style={{ marginLeft: 4, verticalAlign: "middle" }}
+                  />
+                </label>
+              </div>
+            )}
+            {tool === "emotion" && (
+              <div style={{ marginBottom: 8 }}>
+                <label>
+                  표정
+                  <select
+                    value={emotionOpt.emotion}
+                    onChange={(e) => setEmotionOpt({ ...emotionOpt, emotion: e.target.value as DirectorEmotion })}
+                    style={{ marginLeft: 4, padding: 4 }}
+                  >
+                    {DIRECTOR_EMOTIONS.map((e) => (
+                      <option key={e} value={e}>
+                        {e}
+                      </option>
+                    ))}
+                  </select>
+                </label>{" "}
+                <input
+                  type="text"
+                  value={emotionOpt.prompt}
+                  onChange={(e) => setEmotionOpt({ ...emotionOpt, prompt: e.target.value })}
+                  placeholder="추가 프롬프트 (선택)"
+                  style={{ padding: 4, marginLeft: 4 }}
+                />
+                <label style={{ marginLeft: 8 }}>
+                  Defry {emotionOpt.defry}
+                  <input
+                    type="range"
+                    min={0}
+                    max={5}
+                    step={1}
+                    value={emotionOpt.defry}
+                    onChange={(e) => setEmotionOpt({ ...emotionOpt, defry: Number(e.target.value) })}
+                    style={{ marginLeft: 4, verticalAlign: "middle" }}
+                  />
+                </label>
+              </div>
+            )}
+            {!naiToken.trim() && (
+              <p style={{ color: "#a00" }}>NAI 토큰을 먼저 입력해 주세요 (생성 탭에서 입력).</p>
+            )}
+            <button
+              onClick={() => void runAiTool(tool)}
+              disabled={!current || busy || !naiToken.trim()}
+              style={{ padding: "8px 16px", fontWeight: 600 }}
+            >
+              {busy
+                ? "실행 중..."
+                : selectedCost == null
+                  ? `${selectedAiLabel} 적용`
+                  : selectedCost > 0
+                    ? `${selectedAiLabel} 적용 (-${selectedCost} Anlas)`
+                    : `${selectedAiLabel} 적용 (무료)`}
+            </button>
+            <p style={{ color: "#666" }}>
+              AI 도구는 이미지를 NovelAI 서버로 보내고 Anlas가 차감된다. 웹 브라우저에서는
+              NovelAI 직접 호출(CORS)이 막힐 수 있어 데스크톱 앱(.exe)으로 쓰는 게 좋다.
+            </p>
+          </div>
+        )}
         {tool === "auto-censor" && (
           <div>
             <button onClick={() => void runAutoCensor()} disabled={!current || busy}>
