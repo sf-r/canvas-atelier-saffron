@@ -18,12 +18,18 @@ import { isOpusUsageDepleted, type NaiOpusUsage } from "./naiAnlas";
 
 export const SPENDING_GUARD_STORAGE_KEY = "canvas-atelier-nai-spending-guard";
 
-export function loadNaiSpendingGuard(): boolean {
+export function loadNaiSpendingGuard(
+  get: (key: string) => string | null | undefined = defaultSpendingGuardRead,
+): boolean {
+  // 기본 꺼짐 (nais3와 동일 — 저장된 값이 '1'일 때만 켠다).
+  return get(SPENDING_GUARD_STORAGE_KEY) === "1";
+}
+
+function defaultSpendingGuardRead(key: string): string | null {
   try {
-    // 기본 켜짐 (승인된 사양 — nais3 브라우저 버전의 기본값도 켜짐이다).
-    return localStorage.getItem(SPENDING_GUARD_STORAGE_KEY) !== "0";
+    return localStorage.getItem(key);
   } catch {
-    return true;
+    return null;
   }
 }
 

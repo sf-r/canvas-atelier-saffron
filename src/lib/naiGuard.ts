@@ -12,8 +12,8 @@
 // Atelier 적응점:
 // - i18n이 없어 한국어 문장을 직접 쓴다 (문구는 nais3 catalog-ko와 동일하게 맞췄다).
 // - Electron 메인 프로세스·SQLite가 없어, 판정·차단·스냅샷 모두 브라우저 안에서 한다.
-// - 기본값 차이: nais3는 두 보호 모두 기본 꺼짐('1'일 때만 켠다)이지만, Atelier는
-//   승인된 사양대로 기본 켜짐이다 (설정에서 끌 수 있다). 상한 기본값 100은 nais3와 같다.
+// - 기본값: nais3와 동일하게 두 보호 모두 꺼짐 — 저장된 값이 '1'일 때만 켠다.
+//   상한 기본값 100은 nais3와 같다.
 // - E3(Medium 자동 전환)과의 관계: 가드는 큐에 들어간 요청의 모델 그대로(전환 전 Medium)
 //   기준으로 비용을 계산한다 — nais3 메인 가드(requestCharge)도 인페인트 뒤의 모델 전환보다
 //   앞이 아니라, High 전환이 일어나는 파이프라인보다 먼저 판정한다. 참조가 있으면
@@ -70,15 +70,14 @@ function writeStored(key: string, value: string): void {
 }
 
 /**
- * Atelier 기본값은 두 보호 모두 켜짐 (nais3는 기본 꺼짐이지만 승인된 사양이 켜짐이다).
- * 저장된 값이 '0'일 때만 끈다.
+ * 기본값은 nais3와 동일하게 두 보호 모두 꺼짐 — 저장된 값이 '1'일 때만 켠다.
  */
 export function readAnlasGuardSettings(
   get: (key: string) => string | null | undefined = readStored,
 ): AnlasGuardSettings {
   return {
-    blockPaid: get(ANLAS_GUARD_KEYS.blockPaid) !== "0",
-    dailyCapEnabled: get(ANLAS_GUARD_KEYS.dailyCapEnabled) !== "0",
+    blockPaid: get(ANLAS_GUARD_KEYS.blockPaid) === "1",
+    dailyCapEnabled: get(ANLAS_GUARD_KEYS.dailyCapEnabled) === "1",
     dailyCap: normalizeDailyAnlasCap(get(ANLAS_GUARD_KEYS.dailyCap)),
   };
 }
