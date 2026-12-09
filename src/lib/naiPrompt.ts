@@ -355,9 +355,131 @@ export function processWildcards(
 // ---------------------------------------------------------------------------
 // 슬롯 (nais3 src/shared/slots.ts와 동일 — 미리보기·채우기만)
 // <@이름> 이름 슬롯, <@a|b> 인라인 슬롯.
-// nais3는 슬롯 조합을 큐로 펼쳐 여러 장을 만들지만, 이 팝업에는 아직 생성 큐가 없어
-// 1회 생성에서는 체크된 줄 중 하나를 랜덤으로 채운다 (큐는 4단계에서).
 // ---------------------------------------------------------------------------
+
+/** 한 번에 예약할 수 있는 최대 장수 (조합 × 수량). 실수로 수천 장 예약되는 것을 막는다 (nais3와 동일). */
+export const MAX_SLOT_QUEUE = 1000;
+
+export interface NaiSlotDefinition {
+  /** 같은 슬롯끼리 묶는 키 (정규화한 슬롯 이름 또는 인라인 원문). */
+  key: string;
+  /** 화면 표시용 이름. */
+  name: string;
+  values: string[];
+}
+
+/** 항목 이름이 없을 때 값(프롬프트) 앞의 태그 몇 개로 대신한다 (nais3 fallbackSlotLabel과 동일). */
+export function fallbackSlotLabel(value: string): string {
+  return value
+    .split(",")
+    .map((tag) => tag.trim())
+    .filter(Boolean)
+    .slice(0, 3)
+    .join(" ")
+    .slice(0, 40);
+}
+
+function requestTextsForSlots(texts: string[]): string[] {
+  return texts.filter((text): text is string => typeof text === "string");
+}
+
+/** 프롬프트 줄 단위 주석(`#`으로 시작하는 줄)은 슬롯을 찾을 때도 무시한다 (nais3와 동일). */
+function withoutCommentLines(text: string): string {
+  return text
+    .split("\n")
+    .filter((line) => !line.trimStart().startsWith("#"))
+    .join("\n");
+}
+
+/**
+ * 여러 텍스트에 쓰인 슬롯을 처음 나온 순서대로 찾는다. 값이 없는 슬롯은 missing에 들어간다.
+ * (nais3 scanSlots와 동일 — Atelier의 SlotLineSource는 라벨이 없어 라벨은 값에서 만든다.)
+ */
+export function findSlotDefinitions(
+  texts: string[],
+  source: SlotLineSource,
+): { slots: NaiSlotDefinition[]; missing: string[] } {
+  const found = new Map<string, NaiSlotDefinition>();
+  const missing = new Map<string, string>();
+  for (const text of requestTextsForSlots(texts)) {
+    for (const match of withoutCommentLines(text).matchAll(SLOT_PATTERN)) {
+      const parsed = slotKey(match[1]);
+      if (!parsed || found.has(parsed.key) || missing.has(parsed.key)) continue;
+      const values = parsed.inline ?? source.getLines(parsed.key) ?? [];
+      if (values.length === 0) missing.set(parsed.key, parsed.name);
+      else found.set(parsed.key, { key: parsed.key, name: parsed.name, values });
+    }
+  }
+  return { slots: [...found.values()], missing: [...missing.values()] };
+}
+
+export function countSlotCombinations(slots: readonly NaiSlotDefinition[]): number {
+  return slots.reduce((total, slot) => total * slot.values.length, 1);
+}
+
+function fillTextWithSlots(text: string, fills: Map<string, string>): string {
+  return text.replace(SLOT_PATTERN, (match, raw: string) => {
+    const parsed = slotKey(raw);
+    if (!parsed) return match;
+    return fills.get(parsed.key) ?? match;
+  });
+}
+
+export interface NaiSlotFill {
+  name: string;
+  index: number;
+  value: string;
+  label: string;
+}
+
+export interface NaiSlotExpansion {
+  /** 슬롯 값이 채워진 텍스트들 (입력 순서와 같다). */
+  texts: string[];
+  fills: NaiSlotFill[];
+  /** 파일 이름·표시용 라벨 ("값1_값2"). */
+  slotLabel: string;
+}
+
+/**
+ * 텍스트들을 슬롯 조합만큼 펼친다. 슬롯이 없으면 원래 텍스트 하나를 그대로 돌려준다.
+ * 순서는 첫 슬롯이 가장 바깥 (인물 A의 씬 1·2·3 → 인물 B의 씬 1·2·3 …) — nais3 expandSlots와 동일.
+ */
+export function expandSlotCombinations(
+  texts: string[],
+  source: SlotLineSource,
+  slots: readonly NaiSlotDefinition[] = findSlotDefinitions(texts, source).slots,
+): NaiSlotExpansion[] {
+  if (slots.length === 0) return [{ texts, fills: [], slotLabel: "" }];
+  const total = countSlotCombinations(slots);
+  const expansions: NaiSlotExpansion[] = [];
+  for (let combination = 0; combination < total; combination++) {
+    let rest = combination;
+    const indices = new Array<number>(slots.length);
+    for (let position = slots.length - 1; position >= 0; position--) {
+      const size = slots[position].values.length;
+      indices[position] = rest % size;
+      rest = Math.floor(rest / size);
+    }
+    const fills = new Map<string, string>();
+    const described: NaiSlotFill[] = [];
+    slots.forEach((slot, position) => {
+      const value = slot.values[indices[position]];
+      fills.set(slot.key, value);
+      described.push({
+        name: slot.name,
+        index: indices[position],
+        value,
+        label: fallbackSlotLabel(value),
+      });
+    });
+    expansions.push({
+      texts: texts.map((t) => fillTextWithSlots(t, fills)),
+      fills: described,
+      slotLabel: described.map((fill) => fill.label).join("_"),
+    });
+  }
+  return expansions;
+}
 
 export interface NaiSlotLine {
   text: string;
