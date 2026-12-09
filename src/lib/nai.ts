@@ -25,6 +25,18 @@
 
 import { unzipSync } from "fflate";
 import type { KeyStorageMode } from "./aiProviders";
+import {
+  base64ToBytes,
+  bytesToBase64,
+  normalizeInpaintMask,
+  sha256Hex,
+} from "./naiRefs";
+import {
+  preciseReferenceCaption,
+  preciseReferencePartName,
+  preciseReferenceStrength,
+  type NaiCharRefType,
+} from "./naiRefs";
 
 export type NaiModelId =
   | "nai-diffusion-4-5-full"
@@ -33,7 +45,15 @@ export type NaiModelId =
   | "nai-diffusion-5-full"
   | "nai-diffusion-5-curated"
   | "nai-diffusion-3"
-  | "nai-diffusion-furry-3";
+  | "nai-diffusion-furry-3"
+  | "nai-diffusion-4-5-full-inpainting"
+  | "nai-diffusion-4-5-curated-inpainting"
+  | "nai-diffusion-4-full-inpainting"
+  | "nai-diffusion-5-full-inpainting"
+  | "nai-diffusion-5-curated-inpainting"
+  | "nai-diffusion-5-full-medium-inpainting"
+  | "nai-diffusion-3-inpainting"
+  | "nai-diffusion-furry-3-inpainting";
 
 export interface NaiModelDef {
   id: NaiModelId;
@@ -57,6 +77,7 @@ export const NAI_MODELS: NaiModelDef[] = [
 export const DEFAULT_NAI_MODEL: NaiModelId = "nai-diffusion-4-5-full";
 
 export const NAI_GENERATE_URL = "https://image.novelai.net/ai/generate-image";
+export const NAI_ENCODE_VIBE_URL = "https://image.novelai.net/ai/encode-vibe";
 
 /** NAI 팝업 창이 캔버스 창으로 이미지 노드 태그를 보낼 때 쓰는 postMessage 타입. */
 export const NAI_TAGS_MESSAGE = "canvas-atelier-nai-image-tags";
@@ -85,6 +106,55 @@ export function hasEffortToggle(model: string): boolean {
 /** Medium effort 모델인지 */
 export function isMediumEffortModel(model: string): boolean {
   return model === NAI_V5_FULL_MEDIUM || model === `${NAI_V5_FULL_MEDIUM}-inpainting`;
+}
+
+export interface NaiModelCapabilities {
+  vibes: boolean;
+  characterReferences: boolean;
+  variety: boolean;
+  noiseScheduleSelection: boolean;
+  transparency: boolean;
+  maxCharacters: number;
+}
+
+/** 모델별 기능 (nais3 modelCapabilities와 동일). */
+export function modelCapabilities(model: string): NaiModelCapabilities {
+  if (isV5Model(model)) {
+    return {
+      vibes: false,
+      // V5는 Precise Reference. Medium Effort는 공지·캡처에 없어 뺀다.
+      characterReferences: !isMediumEffortModel(model),
+      variety: false,
+      noiseScheduleSelection: false,
+      transparency: true,
+      maxCharacters: 32,
+    };
+  }
+  return {
+    vibes: true,
+    characterReferences: true,
+    variety: true,
+    noiseScheduleSelection: true,
+    transparency: false,
+    maxCharacters: 6,
+  };
+}
+
+/** 인페인트 실행 모델 (nais3 inpaintingModelFor와 동일). */
+export function inpaintingModelFor(model: string): string {
+  if (model === "nai-diffusion-5-curated") return "nai-diffusion-4-5-curated-inpainting";
+  if (model === "nai-diffusion-5-full") return "nai-diffusion-5-full-inpainting";
+  if (model === NAI_V5_FULL_MEDIUM) return `${NAI_V5_FULL_MEDIUM}-inpainting`;
+  return model.includes("inpainting") ? model : `${model}-inpainting`;
+}
+
+/**
+ * 이 요청에 레퍼런스를 붙일 수 있는지 (nais3 referencesAllowed와 동일).
+ * model에는 인페인트 전환이 끝난 실제 실행 모델을 넘긴다 — V5 Curated 인페인트는
+ * V4.5 인페인트 모델로 가므로 레퍼런스를 보내고, V5 Full/Medium 인페인트는 보내지 않는다.
+ */
+export function referencesAllowed(model: string, inpaint: boolean): boolean {
+  return modelCapabilities(model).characterReferences && !(isV5Model(model) && inpaint);
 }
 
 export function effortOf(model: string): NaiEffort {
@@ -375,6 +445,36 @@ export interface NaiCharacterPromptInput {
   center: { x: number; y: number };
 }
 
+export interface NaiVibeInput {
+  strength: number;
+  /** 인코딩된 base64가 있으면 쓰고, 없으면 이미지+정보량으로 인코딩한다. */
+  encodedVibeBase64?: string;
+  imageBase64?: string;
+  informationExtracted?: number;
+}
+
+export interface NaiCharRefInput {
+  referenceType: NaiCharRefType;
+  strength: number;
+  fidelity: number;
+  /** V4.5는 이 base64를 그대로 보낸다. V5는 generateNaiImage가 파트로 준비한다. */
+  imageBase64?: string;
+  preferSameOutfit?: boolean;
+  v5Strength?: number;
+  /** V5 Precise Reference용 — generateNaiImage가 채운다 (PNG SHA-256, 파트 이름). */
+  cacheSecretKey?: string;
+  partName?: string;
+}
+
+export interface NaiSourceInput {
+  imageBase64: string;
+  maskBase64?: string;
+  strength: number;
+  noise: number;
+  /** V5 multipart일 때만 쓴다 (파트 이름 'image'). */
+  imagePartName?: string;
+}
+
 export interface NaiGenerateOptions {
   apiKey: string;
   model: NaiModelId;
@@ -409,6 +509,14 @@ export interface NaiGenerateOptions {
   characterPrompts?: NaiCharacterPromptInput[];
   /** 캐릭터 위치 지정 (2명 이상일 때만 적용된다). 기본 false. */
   useCoords?: boolean;
+  /** 바이브 (V5는 못 쓴다 — generateNaiImage가 걸러낸다). */
+  vibes?: NaiVibeInput[];
+  /** 캐릭터 레퍼런스. */
+  characterReferences?: NaiCharRefInput[];
+  /** img2img/인페인트 원본 (maskBase64가 있으면 인페인트). */
+  source?: NaiSourceInput | null;
+  /** 바이브 인코딩이 끝날 때마다 불린다 (index, encodedBase64) — 팝업이 캐시를 갱신한다. */
+  onVibeEncoded?: (index: number, encodedBase64: string) => void;
 }
 
 export interface NaiGeneratedImage {
@@ -444,7 +552,8 @@ export const NAI_CORS_GUIDE =
   "토큰은 NovelAI 계정 설정에서 받는 영구 액세스 토큰(Bearer 토큰)이다.";
 
 function modelDef(model: NaiModelId): NaiModelDef {
-  return NAI_MODELS.find((m) => m.id === model) ?? NAI_MODELS[0];
+  const base = model.replace(/-inpainting$/, "") as NaiModelId;
+  return NAI_MODELS.find((m) => m.id === base) ?? NAI_MODELS[0];
 }
 
 /** V4+용 v4_prompt / v4_negative_prompt 블록. */
@@ -460,17 +569,64 @@ function v4PromptBlock(
   };
 }
 
+export interface NaiPreparedCharRef {
+  referenceType: NaiCharRefType;
+  strength: number;
+  fidelity: number;
+  imageBase64?: string;
+  cacheSecretKey?: string;
+  partName?: string;
+  preferSameOutfit?: boolean;
+  v5Strength?: number;
+}
+
+/**
+ * V5 Precise Reference 키 (nais3 preciseReferenceParameters와 동일).
+ * 이미지는 multipart 파트로 보내고 {cache_secret_key: PNG SHA-256, data: 파트 이름}으로 가리킨다.
+ */
+function preciseReferenceParameters(refs: NaiPreparedCharRef[]): Record<string, unknown> {
+  for (const r of refs) {
+    if (!r.cacheSecretKey || !r.partName) {
+      throw new NaiError("config", "V5 레퍼런스에는 캐시 키와 파트 이름이 필요하다.");
+    }
+  }
+  return {
+    director_reference_descriptions: refs.map((r) => ({
+      caption: {
+        base_caption: preciseReferenceCaption(r.referenceType, r.preferSameOutfit),
+        char_captions: [],
+      },
+      legacy_uc: false,
+    })),
+    director_reference_information_extracted: refs.map(() => 1),
+    director_reference_strength_values: refs.map((r) => preciseReferenceStrength(r)),
+    // V5에는 Fidelity가 없다 — 웹 UI는 늘 0을 보낸다.
+    director_reference_secondary_strength_values: refs.map(() => 0),
+    director_reference_images_cached: refs.map((r) => ({
+      cache_secret_key: r.cacheSecretKey,
+      data: r.partName,
+    })),
+  };
+}
+
 /**
  * 생성 요청 본문을 만든다 (action/input/model/parameters).
- * nais3 buildGenerateImagePayload의 t2i 경로와 동일한 규칙이다.
+ * nais3 buildGenerateImagePayload의 t2i·i2i·인페인트 경로와 동일한 규칙이다.
+ * model에는 인페인트 전환이 끝난 실제 실행 모델을 넘겨도 되고, 기본 모델을 넘겨도 된다
+ * (마스크가 있으면 여기서 전환한다 — 멱등).
  */
 export function buildNaiPayload(opts: NaiGenerateOptions): Record<string, unknown> {
   const def = modelDef(opts.model);
   // V5 Full Medium effort는 별도 증류 모델 id로 보낸다.
-  const effectiveModel =
+  let effectiveModel =
     opts.effort === "medium" && opts.model === "nai-diffusion-5-full"
       ? NAI_V5_FULL_MEDIUM
       : opts.model;
+  // 인페인트: 마스크가 있고 아직 인페인트 모델이 아니면 전환한다 (nais3와 동일).
+  const hasMask = Boolean(opts.source?.maskBase64);
+  if (hasMask && !effectiveModel.includes("inpainting")) {
+    effectiveModel = inpaintingModelFor(effectiveModel);
+  }
   const v5 = isV5Model(effectiveModel);
   const medium = isMediumEffortModel(effectiveModel);
   // Medium effort는 steps·sampler·UC 프리셋을 고정하고 사용자 UC를 비우며
@@ -509,6 +665,37 @@ export function buildNaiPayload(opts: NaiGenerateOptions): Record<string, unknow
   const useCoords = (opts.useCoords ?? false) && activeChars.length >= 2;
   const charCenter = (c: (typeof activeChars)[number]): { x: number; y: number } =>
     useCoords ? (c.center ?? { x: 0.5, y: 0.5 }) : { x: 0.5, y: 0.5 };
+
+  // 레퍼런스 가능 여부 — V5 인페인트·Medium은 불가 (nais3 referencesAllowed와 동일).
+  const refsAllowed = referencesAllowed(effectiveModel, hasMask);
+  const refs = opts.characterReferences ?? [];
+  if (refs.length > 0 && !refsAllowed) {
+    throw new NaiError(
+      "config",
+      hasMask && isV5Model(effectiveModel)
+        ? "V5에서는 인페인트와 레퍼런스(Precise Reference)를 함께 쓸 수 없습니다."
+        : "이 모델에서는 레퍼런스를 쓸 수 없습니다 (Medium effort 포함).",
+    );
+  }
+  // V5 Precise Reference는 generateNaiImage가 파트로 준비한 것만 받는다.
+  const preparedRefs: NaiPreparedCharRef[] = refs.map((r) => ({
+    referenceType: r.referenceType,
+    strength: r.strength,
+    fidelity: r.fidelity,
+    imageBase64: r.imageBase64,
+    cacheSecretKey: r.cacheSecretKey,
+    partName: r.partName,
+    preferSameOutfit: r.preferSameOutfit,
+    v5Strength: r.v5Strength,
+  }));
+  // 바이브는 V5에서 못 쓴다 (nais3의 silent drop과 동일 — UI 버튼도 막는다).
+  const vibes = v5 ? [] : (opts.vibes ?? []);
+  for (const v of vibes) {
+    if (!v.encodedVibeBase64) {
+      throw new NaiError("config", "바이브 인코딩이 안 됐다. 먼저 인코딩해 주세요.");
+    }
+  }
+
   const parameters: Record<string, unknown> = {
     width: opts.width,
     height: opts.height,
@@ -524,11 +711,32 @@ export function buildNaiPayload(opts: NaiGenerateOptions): Record<string, unknow
     dynamic_thresholding: false,
     controlnet_strength: 1,
     legacy: false,
-    add_original_image: false,
+    add_original_image: true,
     ...(medium ? {} : { cfg_rescale: opts.cfgRescale ?? 0 }),
     noise_schedule: v5 ? "karras" : (opts.noiseSchedule ?? "karras"),
     params_version: def.paramsVersion,
     image_format: "png",
+    ...(opts.source
+      ? hasMask
+        ? {
+            // 인페인트: NativeInfillingRequest + noise. mask는 8px 격자 정렬된 base64.
+            noise: opts.source.noise,
+            request_type: "NativeInfillingRequest",
+            ...(opts.source.imagePartName
+              ? { image: opts.source.imagePartName }
+              : { image: opts.source.imageBase64 }),
+            mask: opts.source.maskBase64,
+          }
+        : {
+            strength: opts.source.strength,
+            noise: opts.source.noise,
+            extra_noise_seed: Math.max(0, seed - 1),
+            color_correct: false,
+            ...(opts.source.imagePartName
+              ? { image: opts.source.imagePartName }
+              : { image: opts.source.imageBase64 }),
+          }
+      : {}),
   };
   if (v5) {
     parameters.tag_hint_qt = qualityToggle ? QUALITY_PRESET_HINT.standard : QUALITY_PRESET_HINT.none;
@@ -571,8 +779,35 @@ export function buildNaiPayload(opts: NaiGenerateOptions): Record<string, unknow
   } else {
     parameters.uc = negative;
   }
+  parameters.normalize_reference_strength_multiple = true;
+  // 인페인트는 strength를 여기로 (NAIS2: inpaintImg2ImgStrength = userStrength 0.7).
+  parameters.inpaintImg2ImgStrength = hasMask ? (opts.source?.strength ?? 1) : 1;
+  // 캐릭터 레퍼런스.
+  if (preparedRefs.length > 0 && v5) {
+    Object.assign(parameters, preciseReferenceParameters(preparedRefs));
+  } else if (preparedRefs.length > 0) {
+    parameters.director_reference_descriptions = preparedRefs.map((r) => ({
+      caption: { base_caption: r.referenceType, char_captions: [] },
+      legacy_uc: false,
+    }));
+    parameters.director_reference_information_extracted = preparedRefs.map(() => 1);
+    parameters.director_reference_strength_values = preparedRefs.map((r) => r.strength);
+    parameters.director_reference_secondary_strength_values = preparedRefs.map(
+      (r) => 1 - r.fidelity,
+    );
+    if (preparedRefs.some((r) => r.imageBase64)) {
+      parameters.director_reference_images = preparedRefs
+        .filter((r) => r.imageBase64)
+        .map((r) => r.imageBase64);
+    }
+  }
+  // 바이브.
+  if (vibes.length > 0) {
+    parameters.reference_strength_multiple = vibes.map((v) => v.strength);
+    parameters.reference_image_multiple = vibes.map((v) => v.encodedVibeBase64);
+  }
   return {
-    action: "generate",
+    action: hasMask ? "infill" : opts.source ? "img2img" : "generate",
     input: promptWithQuality,
     model: effectiveModel,
     parameters,
@@ -599,6 +834,62 @@ export function extractPngs(bytes: Uint8Array, contentType: string): Uint8Array[
   return images;
 }
 
+/**
+ * 바이브 인코딩 — POST /ai/encode-vibe, JSON {image, information_extracted, model}.
+ * 응답은 인코딩된 바이브 바이너리 그대로 (base64로 돌려준다). 2 Anlas.
+ * nais3 prepareVibes와 동일.
+ */
+export async function encodeNaiVibe(
+  apiKey: string,
+  imageBase64: string,
+  informationExtracted: number,
+  model: string,
+  timeoutMs = 60000,
+): Promise<string> {
+  const key = apiKey.trim();
+  if (!key) throw new NaiError("config", "NAI API 키(토큰)를 입력해 주세요.");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(NAI_ENCODE_VIBE_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        image: imageBase64,
+        information_extracted: informationExtracted,
+        model,
+      }),
+      signal: controller.signal,
+    });
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") {
+      throw new NaiError("network", "바이브 인코딩 시간이 초과했습니다. 다시 시도해 주세요.");
+    }
+    throw new NaiError("network", NAI_CORS_GUIDE);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!res.ok) {
+    let detail = "";
+    try {
+      const text = await res.text();
+      if (text) detail = text.slice(0, 200);
+    } catch {
+      // 오류 본문을 못 읽으면 상태만 보여준다.
+    }
+    throw new NaiError(
+      "http",
+      `바이브 인코딩 실패 (HTTP ${res.status})${detail ? `: ${detail}` : ""}`,
+      res.status,
+    );
+  }
+  return bytesToBase64(new Uint8Array(await res.arrayBuffer()));
+}
+
 export async function generateNaiImage(opts: NaiGenerateOptions): Promise<NaiGeneratedImage[]> {
   const apiKey = opts.apiKey.trim();
   if (!apiKey) {
@@ -607,21 +898,132 @@ export async function generateNaiImage(opts: NaiGenerateOptions): Promise<NaiGen
   if (!opts.prompt.trim()) {
     throw new NaiError("config", "프롬프트를 입력해 주세요.");
   }
-  const payload = buildNaiPayload(opts);
+  const hasMask = Boolean(opts.source?.maskBase64);
+  // 유효 모델 — Effort 적용 후 인페인트 전환 (nais3 main/index.ts와 동일).
+  const baseEffModel =
+    opts.effort === "medium" && opts.model === "nai-diffusion-5-full"
+      ? NAI_V5_FULL_MEDIUM
+      : opts.model;
+  const effectiveModel =
+    hasMask && !baseEffModel.includes("inpainting")
+      ? inpaintingModelFor(baseEffModel)
+      : baseEffModel;
+  const caps = modelCapabilities(effectiveModel);
+  // 바이브는 V5에서 못 쓴다 (UI 버튼도 막지만 여기서도 걸러 Anlas 낭비를 막는다).
+  const vibeInputs = caps.vibes ? (opts.vibes ?? []) : [];
+  // 레퍼런스 가능 여부 (V5 인페인트·Medium은 불가).
+  const refsAllowed = referencesAllowed(effectiveModel, hasMask);
+  const refInputs = opts.characterReferences ?? [];
+  if (refInputs.length > 0 && !refsAllowed) {
+    throw new NaiError(
+      "config",
+      hasMask && isV5Model(effectiveModel)
+        ? "V5에서는 인페인트와 레퍼런스(Precise Reference)를 함께 쓸 수 없습니다."
+        : "이 모델에서는 레퍼런스를 쓸 수 없습니다 (Medium effort 포함).",
+    );
+  }
+
+  // 바이브 인코딩 — 미인코딩 건만 (2 Anlas씩). 인코딩 모델은 기본 모델이다
+  // (nais3와 동일 — 인페인트 전환 전 request.model로 인코딩한다).
+  const vibes: { strength: number; encodedVibeBase64: string }[] = [];
+  for (let i = 0; i < vibeInputs.length; i++) {
+    const v = vibeInputs[i];
+    let encoded = v.encodedVibeBase64;
+    if (!encoded) {
+      if (!v.imageBase64) {
+        throw new NaiError("config", "바이브 이미지가 없어 인코딩할 수 없다.");
+      }
+      encoded = await encodeNaiVibe(apiKey, v.imageBase64, v.informationExtracted ?? 0.7, opts.model);
+      opts.onVibeEncoded?.(i, encoded);
+    }
+    vibes.push({ strength: v.strength, encodedVibeBase64: encoded });
+  }
+
+  // 레퍼런스 준비 + multipart 파트.
+  const parts = new Map<string, Uint8Array<ArrayBuffer>>();
+  let preparedRefs: NaiPreparedCharRef[] = [];
+  if (refInputs.length > 0) {
+    if (isV5Model(effectiveModel)) {
+      // V5 Precise Reference — 이미지는 multipart 파트로, payload에는 SHA-256 키와 파트 이름만.
+      preparedRefs = await Promise.all(
+        refInputs.map(async (r, index) => {
+          if (!r.imageBase64) {
+            throw new NaiError("config", "레퍼런스 이미지가 없다.");
+          }
+          const bytes = base64ToBytes(r.imageBase64);
+          const partName = preciseReferencePartName(index);
+          parts.set(partName, bytes);
+          return {
+            referenceType: r.referenceType,
+            strength: r.strength,
+            fidelity: r.fidelity,
+            preferSameOutfit: r.preferSameOutfit,
+            v5Strength: r.v5Strength,
+            cacheSecretKey: await sha256Hex(bytes),
+            partName,
+          };
+        }),
+      );
+    } else {
+      preparedRefs = refInputs.map((r) => ({
+        referenceType: r.referenceType,
+        strength: r.strength,
+        fidelity: r.fidelity,
+        imageBase64: r.imageBase64,
+        preferSameOutfit: r.preferSameOutfit,
+        v5Strength: r.v5Strength,
+      }));
+    }
+  }
+
+  // 마스크 정규화 (8px 격자 정렬).
+  let source: (NaiSourceInput & { imagePartName?: string }) | null = opts.source ?? null;
+  if (source?.maskBase64) {
+    const normalized = await normalizeInpaintMask(source.maskBase64, opts.width, opts.height);
+    source = { ...source, maskBase64: normalized };
+  }
+
+  // V5 레퍼런스가 있으면 요청 전체를 multipart로 보낸다 (nais3 게이트웨이와 동일).
+  // i2i 원본 이미지도 파트로 옮긴다. 마스크는 base64 그대로 JSON에 둔다.
+  const multipart = isV5Model(effectiveModel) && preparedRefs.length > 0;
+  if (multipart && source) {
+    parts.set("image", base64ToBytes(source.imageBase64));
+    source = { ...source, imagePartName: "image" };
+  }
+
+  const payload = buildNaiPayload({
+    ...opts,
+    model: effectiveModel as NaiModelId,
+    vibes,
+    characterReferences: preparedRefs,
+    source,
+  });
   const seed = (payload.parameters as Record<string, unknown>).seed as number;
 
   const controller = new AbortController();
   const timeoutMs = opts.timeoutMs ?? 180000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const payloadJson = JSON.stringify(payload);
+  let body: BodyInit = payloadJson;
+  const headers: Record<string, string> = { Authorization: `Bearer ${apiKey}` };
+  if (multipart) {
+    // 웹 UI와 같은 모양: "request"(filename blob, JSON) + 이름 붙은 PNG 파트들.
+    // Content-Type은 fetch가 boundary와 함께 정한다.
+    const form = new FormData();
+    form.append("request", new Blob([payloadJson], { type: "application/json" }), "blob");
+    for (const [name, bytes] of parts) {
+      form.append(name, new Blob([bytes as BlobPart], { type: "image/png" }), name);
+    }
+    body = form;
+  } else {
+    headers["Content-Type"] = "application/json";
+  }
   let res: Response;
   try {
     res = await fetch(NAI_GENERATE_URL, {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
+      headers,
+      body,
       signal: controller.signal,
     });
   } catch (e) {

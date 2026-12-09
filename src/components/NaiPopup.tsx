@@ -12,6 +12,7 @@ import {
   NAI_NOISE_SCHEDULES,
   NAI_SAMPLERS,
   NAI_SIZES,
+  NAI_V5_FULL_MEDIUM,
   NaiError,
   UC_PRESET_OPTIONS,
   clearNaiKey,
@@ -20,12 +21,15 @@ import {
   generationDefaultsForModel,
   getActiveNaiKey,
   hasEffortToggle,
+  inpaintingModelFor,
   isV5Model,
   loadCustomNaiSizes,
   loadSeedLocked,
   loadStoredNaiKey,
   maskNaiKey,
+  modelCapabilities,
   randomSeed,
+  referencesAllowed,
   removeComments,
   saveCustomNaiSizes,
   saveNaiKey,
@@ -81,6 +85,22 @@ import type {
 } from "../lib/naiPrompt";
 import { PromptPresetBar, SplitPromptFields, SyntaxHelp, TokenBadge } from "./NaiPromptBar";
 import { CharacterOverlay, FragmentOverlay, SlotDialog } from "./NaiPromptOverlays";
+import {
+  loadCharRefs,
+  loadVibes,
+  readImageFile,
+  resizeImageFill,
+  saveCharRefs,
+  saveVibes,
+  vibeEncodingFor,
+  withVibeEncoding,
+  type NaiCharRefItem,
+  type NaiSourceImage,
+  type NaiVibeItem,
+} from "../lib/naiRefs";
+import { NaiMaskEditor } from "./NaiMaskEditor";
+import { CharRefOverlay, VibeOverlay } from "./NaiRefOverlay";
+import { NaiSourceBanner } from "./NaiSourceBanner";
 import type { KeyStorageMode } from "../lib/aiProviders";
 import { loadSettings } from "../lib/settings";
 import { isTauri, saveImageBlob, saveMethodLabel } from "../lib/naiSave";
@@ -148,6 +168,22 @@ export default function NaiPopup() {
   const [keySaved, setKeySaved] = useState(false);
   const [results, setResults] = useState<NaiGeneratedImage[]>([]);
   const [currentImage, setCurrentImage] = useState<LoadedImage | null>(null);
+  // 바이브·캐릭터 레퍼런스 (localStorage 저장).
+  const [vibes, setVibes] = useState<NaiVibeItem[]>(() => loadVibes());
+  const [charRefs, setCharRefs] = useState<NaiCharRefItem[]>(() => loadCharRefs());
+  const [vibeOpen, setVibeOpen] = useState(false);
+  const [refOpen, setRefOpen] = useState(false);
+  // img2img/인페인트 원본.
+  const [source, setSource] = useState<NaiSourceImage | null>(null);
+  const [i2iStrength, setI2iStrength] = useState(0.7);
+  const [i2iNoise, setI2iNoise] = useState(0);
+  const [maskEditor, setMaskEditor] = useState<{
+    imageBase64: string;
+    width: number;
+    height: number;
+    initialMask?: string;
+  } | null>(null);
+  const sourceFileRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ text: string; kind: "ok" | "error" } | null>(null);
@@ -266,11 +302,23 @@ export default function NaiPopup() {
   useEffect(() => saveSlots(slots), [slots]);
   useEffect(() => saveCharacters(characters), [characters]);
   useEffect(() => saveUseCoords(useCoords), [useCoords]);
+  useEffect(() => saveVibes(vibes), [vibes]);
+  useEffect(() => saveCharRefs(charRefs), [charRefs]);
 
   const isV5 = isV5Model(model);
   // Medium effort는 steps·sampler·UC 프리셋을 고정하고 CFG Rescale이 없다.
   // 사용자의 High 값은 state에 그대로 두고 화면에만 고정값을 보여 준다 (nais3와 동일).
   const medium = effort === "medium" && hasEffortToggle(model);
+  const capabilities = modelCapabilities(model);
+  // 인페인트 전환이 끝난 실제 실행 모델 (버튼 비활성화·검증용).
+  const baseEffModel =
+    medium && model === "nai-diffusion-5-full" ? NAI_V5_FULL_MEDIUM : model;
+  const effModel = source?.maskBase64
+    ? inpaintingModelFor(baseEffModel)
+    : baseEffModel;
+  const refsAllowedNow = referencesAllowed(effModel, Boolean(source?.maskBase64));
+  const enabledVibes = vibes.filter((v) => v.enabled);
+  const enabledRefs = charRefs.filter((c) => c.enabled);
   const shownSteps = medium ? MEDIUM_EFFORT_FIXED.steps : steps;
   const shownSampler = medium ? MEDIUM_EFFORT_FIXED.sampler : sampler;
   const shownUcPreset: UcPresetIndex = medium ? MEDIUM_EFFORT_FIXED.ucPreset : ucPreset;
@@ -503,6 +551,65 @@ export default function NaiPopup() {
     setMessage({ text: "저장된 키를 지웠다.", kind: "ok" });
   }
 
+  /** 원본 이미지 추가 — 소스 해상도로 맞추고 (64 배수·3MP 스냅, 늘여 맞추기),
+   * i2i 기본값(Strength 0.7 / Noise 0)으로 img2img 모드가 된다 (nais3와 동일). */
+  async function handleAddSourceFile(file: File | null) {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setMessage({ text: "이미지 파일을 넣어 주세요.", kind: "error" });
+      return;
+    }
+    try {
+      const img = await readImageFile(file);
+      const fit = fitNaiGenerationResolution(img.width, img.height, "height");
+      if (!fit) {
+        setMessage({ text: "이미지 크기를 읽지 못했다.", kind: "error" });
+        return;
+      }
+      const resized = await resizeImageFill(img.base64, fit.width, fit.height);
+      setSource({ imageBase64: resized, width: fit.width, height: fit.height });
+      setWidth(fit.width);
+      setHeight(fit.height);
+      setI2iStrength(0.7);
+      setI2iNoise(0);
+      setMessage({
+        text: `원본 이미지를 넣었다 (${fit.width}×${fit.height}). Strength 0.7로 img2img 한다.`,
+        kind: "ok",
+      });
+    } catch {
+      setMessage({ text: "원본 이미지를 읽지 못했다.", kind: "error" });
+    }
+  }
+
+  function handleClearSource() {
+    setSource(null);
+  }
+
+  /** 마스크 편집 열기 — 기존에 칠한 영역을 그대로 불러와 다듬는다. */
+  function handleEditMask() {
+    if (!source) return;
+    setMaskEditor({
+      imageBase64: source.imageBase64,
+      width: source.width,
+      height: source.height,
+      initialMask: source.maskBase64,
+    });
+  }
+
+  /** 마스크 확정 — 처음 인페인트가 되면 Strength 1.0 / Noise 0 (nais3 기본값).
+   * 이미 인페인트면 맞춰둔 값을 유지한다. */
+  function handleConfirmMask(maskBase64: string) {
+    if (!source || !maskEditor) return;
+    const wasInpaint = Boolean(source.maskBase64);
+    setSource({ ...source, maskBase64 });
+    if (!wasInpaint) {
+      setI2iStrength(1);
+      setI2iNoise(0);
+    }
+    setMaskEditor(null);
+    setMessage({ text: "마스크를 그렸다. 인페인트 모드로 바뀐다.", kind: "ok" });
+  }
+
   async function handleGenerate() {
     const basePrompt = splitEnabled ? mergePromptParts(promptParts) : prompt;
     if (!basePrompt.trim()) {
@@ -520,6 +627,17 @@ export default function NaiPopup() {
     if (missing.length > 0) {
       setMessage({
         text: `슬롯 ${missing.map((n) => `"${n}"`).join(", ")}에 체크된 항목이 없습니다. 슬롯 목록에서 만들거나 항목을 체크하세요.`,
+        kind: "error",
+      });
+      return;
+    }
+    // V5 인페인트 + 레퍼런스, Medium + 레퍼런스는 함께 쓸 수 없다.
+    if (enabledRefs.length > 0 && !refsAllowedNow) {
+      setMessage({
+        text:
+          source?.maskBase64 && isV5Model(effModel)
+            ? "V5에서는 인페인트와 레퍼런스(Precise Reference)를 함께 쓸 수 없습니다."
+            : "이 모델에서는 레퍼런스를 쓸 수 없습니다 (Medium effort 포함).",
         kind: "error",
       });
       return;
@@ -564,6 +682,42 @@ export default function NaiPopup() {
         effort,
         characterPrompts: finalChars,
         useCoords,
+        // 바이브 — 인코딩된 건 쓰고, 안 된 건 이미지+정보량으로 인코딩한다.
+        // 인코딩 모델은 기본 모델이다 (캐시 키도 기본 모델).
+        vibes: enabledVibes.map((v) => ({
+          strength: v.strength,
+          encodedVibeBase64: vibeEncodingFor(v, model) ?? undefined,
+          imageBase64: v.imageBase64,
+          informationExtracted: v.infoExtracted,
+        })),
+        characterReferences: enabledRefs.map((c) => ({
+          referenceType: c.refType,
+          strength: c.strength,
+          fidelity: c.fidelity,
+          imageBase64: c.imageBase64,
+          preferSameOutfit: c.preferSameOutfit,
+          v5Strength: c.v5Strength,
+        })),
+        source: source
+          ? {
+              imageBase64: source.imageBase64,
+              maskBase64: source.maskBase64,
+              strength: i2iStrength,
+              noise: i2iNoise,
+            }
+          : null,
+        // 인코딩이 끝나면 캐시에 넣는다 (다음 생성부터는 Anlas를 안 쓴다).
+        onVibeEncoded: (index, encoded) => {
+          setVibes((current) => {
+            const target = enabledVibes[index];
+            if (!target) return current;
+            const next = current.map((v) =>
+              v.id === target.id ? withVibeEncoding(v, model, encoded) : v,
+            );
+            saveVibes(next);
+            return next;
+          });
+        },
       });
       setResults(images);
       setMessage({ text: `${images.length}장을 만들었다.`, kind: "ok" });
@@ -929,6 +1083,37 @@ export default function NaiPopup() {
                 ))}
               </div>
             )}
+            {/* 원본 이미지 (img2img/인페인트) — 프롬프트 프리셋 바 위 */}
+            {source ? (
+              <NaiSourceBanner
+                source={source}
+                strength={i2iStrength}
+                noise={i2iNoise}
+                onStrengthChange={setI2iStrength}
+                onNoiseChange={setI2iNoise}
+                onEditMask={handleEditMask}
+                onClear={handleClearSource}
+              />
+            ) : (
+              <div style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 8 }}>
+                <button onClick={() => sourceFileRef.current?.click()}>
+                  원본 이미지로 생성 (img2img)
+                </button>
+                <input
+                  ref={sourceFileRef}
+                  type="file"
+                  accept="image/*"
+                  style={{ display: "none" }}
+                  onChange={(e) => {
+                    void handleAddSourceFile(e.target.files?.[0] ?? null);
+                    e.target.value = "";
+                  }}
+                />
+                <span style={{ fontSize: 12, color: "#666" }}>
+                  원본을 넣으면 그 그림을 바탕으로 다시 그린다. 마스크를 그리면 인페인트가 된다.
+                </span>
+              </div>
+            )}
             {/* 프롬프트 프리셋 — 포지티브 프롬프트 위 (nais3와 동일) */}
             <PromptPresetBar
               presets={presets}
@@ -1021,11 +1206,43 @@ export default function NaiPopup() {
               >
                 슬롯{slots.length > 0 && ` (${slots.length})`}
               </button>
-              <button disabled title="바이브는 3단계에서" style={{ padding: "6px 4px", fontSize: 12, opacity: 0.5 }}>
+              <button
+                onClick={() => setVibeOpen(true)}
+                disabled={!capabilities.vibes}
+                title={
+                  capabilities.vibes
+                    ? "바이브 트랜스퍼"
+                    : "V5에서는 바이브를 쓸 수 없다"
+                }
+                style={{
+                  padding: "6px 4px",
+                  fontSize: 12,
+                  cursor: capabilities.vibes ? "pointer" : "not-allowed",
+                  opacity: capabilities.vibes ? 1 : 0.5,
+                }}
+              >
                 바이브
+                {enabledVibes.length > 0 && ` (${enabledVibes.length})`}
               </button>
-              <button disabled title="레퍼런스는 3단계에서" style={{ padding: "6px 4px", fontSize: 12, opacity: 0.5 }}>
+              <button
+                onClick={() => setRefOpen(true)}
+                disabled={!refsAllowedNow}
+                title={
+                  refsAllowedNow
+                    ? "캐릭터 레퍼런스"
+                    : source?.maskBase64 && isV5
+                      ? "V5 인페인트에서는 레퍼런스를 쓸 수 없다"
+                      : "이 모델에서는 레퍼런스를 쓸 수 없다"
+                }
+                style={{
+                  padding: "6px 4px",
+                  fontSize: 12,
+                  cursor: refsAllowedNow ? "pointer" : "not-allowed",
+                  opacity: refsAllowedNow ? 1 : 0.5,
+                }}
+              >
                 레퍼런스
+                {enabledRefs.length > 0 && ` (${enabledRefs.length})`}
               </button>
             </div>
             <div style={{ marginBottom: 4 }}>
@@ -1215,7 +1432,7 @@ export default function NaiPopup() {
               </label>
             </div>
             <button onClick={handleGenerate} disabled={busy} style={{ marginTop: 8 }}>
-              {busy ? "생성 중..." : "이미지 생성"}
+              {busy ? "생성 중..." : source?.maskBase64 ? "인페인트 생성" : source ? "img2img 생성" : "이미지 생성"}
             </button>
 
             {results.length > 0 && (
@@ -1293,6 +1510,29 @@ export default function NaiPopup() {
           insertIntoPrompt(text);
           setSlotOpen(false);
         }}
+      />
+      <VibeOverlay
+        open={vibeOpen}
+        onClose={() => setVibeOpen(false)}
+        items={vibes}
+        onChange={setVibes}
+        model={model}
+      />
+      <CharRefOverlay
+        open={refOpen}
+        onClose={() => setRefOpen(false)}
+        items={charRefs}
+        onChange={setCharRefs}
+        model={model}
+      />
+      <NaiMaskEditor
+        open={maskEditor !== null}
+        imageBase64={maskEditor?.imageBase64 ?? ""}
+        width={maskEditor?.width ?? 0}
+        height={maskEditor?.height ?? 0}
+        initialMaskBase64={maskEditor?.initialMask}
+        onConfirm={handleConfirmMask}
+        onCancel={() => setMaskEditor(null)}
       />
     </div>
   );
