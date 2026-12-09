@@ -2,7 +2,8 @@
 // nais3-personal의 디렉터 모드(src/renderer/src/components/director-mode.tsx)와 동일:
 // - AI 그룹: 업스케일(V5), 배경 제거, 라인아트, 스케치, 컬러라이즈, 표정 변경, 잡티 제거,
 //   말풍선 유지 잡티 제거. augment-image / upscale 엔드포인트 직접 호출.
-// - 로컬(무료) 그룹: 자동 검열(ONNX), 모자이크, 픽셀화, 메타데이터 제거, 알파 깨기, 아티스트 태그.
+// - 로컬(무료) 그룹: 자동 검열(ONNX), 모자이크, 픽셀화, 메타데이터 제거, 알파 깨기, 아티스트 태그,
+//   배경 제거 (Hugging Face, 무료).
 // - 실행 방식: 클릭은 선택, 더블클릭은 바로 실행. '즉시 실행'을 켜면 클릭 한 번에 실행.
 //   하단 실행 버튼으로 실행한다 — 실수 클릭으로 Anlas가 나가지 않게.
 // - AI 도구는 이미지를 NovelAI 서버로 보내고 Anlas가 차감된다. 실행 전에 예상 비용을
@@ -48,9 +49,22 @@ import { ArtistTagsDialog } from "./ArtistTagsDialog";
 import { ZoomableImageStage } from "./ZoomableImageStage";
 import NaiStyleRestore, { type NaiStyleRestoreJob } from "./NaiStyleRestore";
 import NaiCensorFolder from "./NaiCensorFolder";
+import {
+  FREE_BG_CONSENT_CONFIRM,
+  FREE_BG_CONSENT_TITLE,
+  FREE_BG_PRIVACY_NOTICE,
+  FREE_BG_USING_FALLBACK,
+  FreeBgRemovalError,
+  freeBgProgressLabel,
+  freeBgRemovalFailureMessage,
+  loadFreeBgConsent,
+  prepareFreeBgUpload,
+  removeBackgroundFree,
+  saveFreeBgConsent,
+} from "../lib/freeBgRemoval";
 import type { NaiQueueItem } from "../lib/naiQueue";
 
-type LocalTool = "auto-censor" | "mosaic" | "pixelate" | "strip-meta" | "alpha-break" | "artist-tags";
+type LocalTool = "auto-censor" | "mosaic" | "pixelate" | "strip-meta" | "alpha-break" | "artist-tags" | "bg-removal-free";
 type DirectorTool = DirectorAiToolId | LocalTool;
 
 const LOCAL_TOOL_LABELS: { id: LocalTool; label: string; desc: string }[] = [
@@ -60,6 +74,7 @@ const LOCAL_TOOL_LABELS: { id: LocalTool; label: string; desc: string }[] = [
   { id: "strip-meta", label: "메타데이터 제거", desc: "EXIF·NAI 프롬프트 정보를 지운 PNG로 다시 저장" },
   { id: "alpha-break", label: "알파 깨기", desc: "투명을 배경색으로 합쳐 숨긴 메타데이터를 지운 PNG로 저장" },
   { id: "artist-tags", label: "아티스트 태그", desc: "그림체 닮은 작가 태그 추출 (Kaloscope·무료, 인터넷 필요)" },
+  { id: "bg-removal-free", label: "배경 제거 (Hugging Face)", desc: "무료 · 이미지를 외부 Hugging Face Space로 전송" },
 ];
 
 const AI_TOOL_IDS: DirectorAiToolId[] = DIRECTOR_AI_TOOLS.map((t) => t.id);
@@ -421,6 +436,49 @@ export default function DirectorTools(props: DirectorToolsProps) {
     }
   }
 
+  /**
+   * 무료 배경 제거 — 이미지가 제3자 Space로 나가므로 처음 한 번은 안내를 보여 주고
+   * 확인을 받는다 (nais3 director-mode.tsx의 runFreeBgRemoval과 동일).
+   * 전송 전에 흰 배경 합성 + PNG 청크 거르기로 생성 정보를 지운다.
+   * Anlas는 안 쓰므로 토큰·가드 확인 없이 바로 실행한다.
+   */
+  async function runFreeBgRemoval() {
+    if (!current || busy) return;
+    if (!loadFreeBgConsent()) {
+      const ok = window.confirm(
+        `${FREE_BG_CONSENT_TITLE}\n\n${FREE_BG_PRIVACY_NOTICE}\n\n[${FREE_BG_CONSENT_CONFIRM}]`,
+      );
+      if (!ok) return;
+      saveFreeBgConsent();
+    }
+    setBusy(true);
+    setMessage(null);
+    try {
+      const upload = await prepareFreeBgUpload(current.dataUrl);
+      const { base64, spaceId } = await removeBackgroundFree(upload, {
+        onProgress: (p) => setMessage({ text: freeBgProgressLabel(p), kind: "ok" }),
+        onFallback: () => setMessage({ text: FREE_BG_USING_FALLBACK, kind: "ok" }),
+      });
+      await applyResult(
+        `data:image/png;base64,${base64}`,
+        "_bgfree.png",
+        `배경 제거 (무료)를 적용했다. (${spaceId}, Anlas 무료)`,
+      );
+    } catch (e) {
+      setMessage({
+        text:
+          e instanceof FreeBgRemovalError
+            ? freeBgRemovalFailureMessage(e.attempts)
+            : e instanceof Error
+              ? e.message
+              : "무료 배경 제거에 실패했다.",
+        kind: "error",
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function openEditor(kind: "mosaic" | "pixelate", autoCensor: boolean) {
     if (!current) return;
     setEditor({ kind, autoCensor });
@@ -440,6 +498,7 @@ export default function DirectorTools(props: DirectorToolsProps) {
     else if (id === "strip-meta") void applyStripMeta();
     else if (id === "alpha-break") void applyBreakAlpha();
     else if (id === "artist-tags") setArtistOpen(true);
+    else if (id === "bg-removal-free") void runFreeBgRemoval();
   }
 
   /** 더블클릭은 바로 실행 — 즉시 실행이 꺼져 있을 때의 지름길 (nais3와 동일). */
@@ -455,6 +514,7 @@ export default function DirectorTools(props: DirectorToolsProps) {
     else if (id === "strip-meta") void applyStripMeta();
     else if (id === "alpha-break") void applyBreakAlpha();
     else if (id === "artist-tags") setArtistOpen(true);
+    else if (id === "bg-removal-free") void runFreeBgRemoval();
   }
 
   async function handleSaveCurrent() {
@@ -920,6 +980,18 @@ export default function DirectorTools(props: DirectorToolsProps) {
             <p style={{ color: "var(--nai-muted)" }}>
               이미지를 Kaloscope 스타일 분류기(Hugging Face Space)에 보내 그림체가 닮은 작가 태그를 받는다.
               Anlas는 안 쓰고 인터넷이 필요하다.
+            </p>
+          </div>
+        )}
+        {tool === "bg-removal-free" && (
+          <div>
+            <button onClick={() => void runFreeBgRemoval()} disabled={!current || busy}>
+              {busy ? "실행 중..." : "배경 제거 (무료) 적용"}
+            </button>
+            <p style={{ color: "var(--nai-muted)" }}>
+              이미지를 공개 Hugging Face Space(BRIA RMBG 2.0, 실패하면 anime-remove-background)에 보내
+              배경을 지운다. Anlas는 안 들고 인터넷이 필요하다. 처음 실행할 때만 외부 전송 동의를 받는다.
+              전송 전에 생성 정보(프롬프트·시드·스텔스 데이터)를 지운다.
             </p>
           </div>
         )}
