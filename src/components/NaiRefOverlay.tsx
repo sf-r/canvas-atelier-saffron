@@ -53,7 +53,7 @@ function ModalShell({
           maxWidth: "92vw",
           maxHeight: "84vh",
           overflowY: "auto",
-          background: "#fff",
+          background: "var(--nai-surface)",
           borderRadius: 8,
           padding: 16,
           fontSize: 13,
@@ -78,7 +78,7 @@ function ParamRow({
 }) {
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-      <span style={{ width: 90, flexShrink: 0, fontSize: 12, color: "#666" }}>{label}</span>
+      <span style={{ width: 90, flexShrink: 0, fontSize: 12, color: "var(--nai-muted)" }}>{label}</span>
       <div style={{ flex: 1, display: "flex", alignItems: "center", gap: 6 }}>{children}</div>
     </div>
   );
@@ -169,7 +169,7 @@ export function VibeOverlay({
 
   return (
     <ModalShell title={`바이브 트랜스퍼${enabledCount > 0 ? ` (${enabledCount})` : ""}`} onClose={onClose}>
-      <p style={{ fontSize: 12, color: "#666", margin: "0 0 8px" }}>
+      <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "0 0 8px" }}>
         이미지의 화풍·분위기를 가져온다. 켜져 있는 바이브만 전송된다. 인코딩 안 된 바이브는
         생성 시 장당 {VIBE_ENCODE_ANLAS} Anlas가 들고, 인코딩 뒤에는 같은 모델·정보량으로
         다시 쓰인다.
@@ -187,9 +187,9 @@ export function VibeOverlay({
           onChange={(e) => void handleAdd(e.target.files)}
         />
       </div>
-      {error && <p style={{ fontSize: 12, color: "#a00" }}>{error}</p>}
+      {error && <p style={{ fontSize: 12, color: "var(--nai-danger-ink)" }}>{error}</p>}
       {items.length === 0 && (
-        <p style={{ fontSize: 12, color: "#888" }}>바이브가 없다. 이미지를 추가해 주세요.</p>
+        <p style={{ fontSize: 12, color: "var(--nai-faint)" }}>바이브가 없다. 이미지를 추가해 주세요.</p>
       )}
       {items.map((item) => {
         const expanded = expandedId === item.id;
@@ -224,7 +224,7 @@ export function VibeOverlay({
                     width: 28,
                     height: 28,
                     borderRadius: 4,
-                    background: "#eee",
+                    background: "var(--nai-surface-2)",
                     display: "inline-block",
                   }}
                 />
@@ -255,11 +255,11 @@ export function VibeOverlay({
                   height: 8,
                   borderRadius: "50%",
                   flexShrink: 0,
-                  background: encoded ? "#2a662a" : "transparent",
+                  background: encoded ? "var(--nai-ok-ink)" : "transparent",
                   border: encoded ? "none" : "1px solid #999",
                 }}
               />
-              <span style={{ fontFamily: "monospace", fontSize: 11, color: "#888" }}>
+              <span style={{ fontFamily: "monospace", fontSize: 11, color: "var(--nai-faint)" }}>
                 s{item.strength.toFixed(2)}
               </span>
             </div>
@@ -300,7 +300,7 @@ export function VibeOverlay({
                   </button>
                   <button
                     onClick={() => onChange(items.filter((v) => v.id !== item.id))}
-                    style={{ color: "#a00" }}
+                    style={{ color: "var(--nai-danger-ink)" }}
                   >
                     삭제
                   </button>
@@ -322,7 +322,7 @@ export function VibeOverlay({
                   onChange={(v) => update(item.id, { infoExtracted: v, encoded: {} })}
                 />
                 {!encoded && (
-                  <p style={{ fontSize: 11, color: "#888", margin: "4px 0 0" }}>
+                  <p style={{ fontSize: 11, color: "var(--nai-faint)", margin: "4px 0 0" }}>
                     이 모델로 아직 인코딩되지 않았다 — 생성 시 인코딩한다 ({VIBE_ENCODE_ANLAS}{" "}
                     Anlas, 이후에는 캐시됨). 정보량을 바꾸면 다시 인코딩한다.
                   </p>
@@ -395,7 +395,7 @@ export function CharRefOverlay({
       title={`캐릭터 레퍼런스${enabledCount > 0 ? ` (${enabledCount})` : ""}`}
       onClose={onClose}
     >
-      <p style={{ fontSize: 12, color: "#666", margin: "0 0 8px" }}>
+      <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "0 0 8px" }}>
         {v5
           ? `V5 Precise Reference — 종류·강도(0~5)·같은 의상 우선. 장당 ${PRECISE_REFERENCE_ANLAS} Anlas. 인페인트와 함께 쓸 수 없다.`
           : "캐릭터·화풍을 참조한다. 켜져 있는 레퍼런스만 전송된다."}
@@ -413,9 +413,9 @@ export function CharRefOverlay({
           onChange={(e) => void handleAdd(e.target.files)}
         />
       </div>
-      {error && <p style={{ fontSize: 12, color: "#a00" }}>{error}</p>}
+      {error && <p style={{ fontSize: 12, color: "var(--nai-danger-ink)" }}>{error}</p>}
       {items.length === 0 && (
-        <p style={{ fontSize: 12, color: "#888" }}>레퍼런스가 없다. 이미지를 추가해 주세요.</p>
+        <p style={{ fontSize: 12, color: "var(--nai-faint)" }}>레퍼런스가 없다. 이미지를 추가해 주세요.</p>
       )}
       {items.map((item) => {
         const expanded = expandedId === item.id;
@@ -450,7 +450,7 @@ export function CharRefOverlay({
                     width: 28,
                     height: 28,
                     borderRadius: 4,
-                    background: "#eee",
+                    background: "var(--nai-surface-2)",
                     display: "inline-block",
                   }}
                 />
@@ -473,7 +473,7 @@ export function CharRefOverlay({
               >
                 {item.name || "(이름 없음)"}
               </button>
-              <span style={{ fontFamily: "monospace", fontSize: 11, color: "#888" }}>
+              <span style={{ fontFamily: "monospace", fontSize: 11, color: "var(--nai-faint)" }}>
                 {charRefBadge(item, v5)}
               </span>
             </div>
@@ -514,7 +514,7 @@ export function CharRefOverlay({
                   </button>
                   <button
                     onClick={() => onChange(items.filter((c) => c.id !== item.id))}
-                    style={{ color: "#a00" }}
+                    style={{ color: "var(--nai-danger-ink)" }}
                   >
                     삭제
                   </button>
@@ -553,7 +553,7 @@ export function CharRefOverlay({
                         />
                       </ParamRow>
                     )}
-                    <p style={{ fontSize: 11, color: "#888", margin: "4px 0 0" }}>
+                    <p style={{ fontSize: 11, color: "var(--nai-faint)", margin: "4px 0 0" }}>
                       V5에는 Fidelity가 없다. 종류가 Character면 같은 의상 우선 기본값은 끔,
                       Character &amp; Style이면 기본값은 켬이다.
                     </p>

@@ -63,12 +63,12 @@ export default function NaiHistoryPanel({
           </button>
         )}
       </div>
-      <p style={{ fontSize: 12, color: "#666", margin: "0 0 8px" }}>
+      <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "0 0 8px" }}>
         클릭하면 프롬프트·파라미터·시드를 생성 폼에 불러온다. 삭제해도 저장한 파일은 그대로
         남는다.
       </p>
       {records.length === 0 ? (
-        <p style={{ fontSize: 12, color: "#666" }}>아직 기록이 없다. 이미지를 만들면 여기에 남는다.</p>
+        <p style={{ fontSize: 12, color: "var(--nai-muted)" }}>아직 기록이 없다. 이미지를 만들면 여기에 남는다.</p>
       ) : (
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
           {records.map((r) => (
@@ -83,7 +83,7 @@ export default function NaiHistoryPanel({
               >
                 <img src={r.thumbnail} alt={r.filename} style={{ width: "100%", display: "block" }} />
               </button>
-              <p style={{ fontSize: 11, color: "#666", margin: "4px 0" }}>
+              <p style={{ fontSize: 11, color: "var(--nai-muted)", margin: "4px 0" }}>
                 {kindLabel(r.kind)} · 시드 {r.seed}
                 <br />
                 {new Date(r.createdAt).toLocaleString()}

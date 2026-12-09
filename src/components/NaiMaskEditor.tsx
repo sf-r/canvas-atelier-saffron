@@ -38,7 +38,7 @@ function ModalShell({
           maxWidth: "94vw",
           maxHeight: "90vh",
           overflowY: "auto",
-          background: "#fff",
+          background: "var(--nai-surface)",
           borderRadius: 8,
           padding: 16,
           fontSize: 13,
@@ -366,7 +366,7 @@ export function NaiMaskEditor({
 
   return (
     <ModalShell title="인페인트 마스크 — 칠한 부분을 다시 그린다" onClose={onCancel}>
-      <p style={{ fontSize: 12, color: "#666", margin: "0 0 8px" }}>
+      <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "0 0 8px" }}>
         흰색으로 칠한 부분만 다시 그린다. 단축키: B 브러시 · E 지우개 · R 사각형 · [ ] 크기 ·
         Ctrl+Z 되돌리기 · Ctrl+Shift+Z 다시 실행 · Esc 취소.
       </p>

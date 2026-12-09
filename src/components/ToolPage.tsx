@@ -71,7 +71,7 @@ export function ToolPage({
             overflow: "hidden",
             borderRadius: 12,
             border: "1px solid #ddd",
-            background: "#fff",
+            background: "var(--nai-surface)",
           }}
         >
           <div
@@ -109,7 +109,7 @@ export function ToolPage({
             }}
           >
             {description && (
-              <p style={{ margin: 0, padding: "0 2px", fontSize: 12, lineHeight: 1.6, color: "#666" }}>
+              <p style={{ margin: 0, padding: "0 2px", fontSize: 12, lineHeight: 1.6, color: "var(--nai-muted)" }}>
                 {description}
               </p>
             )}
@@ -159,7 +159,7 @@ export function ToolPageStage({
         flexShrink: 0,
         borderRadius: 12,
         border: "1px solid #ddd",
-        background: "#fafafa",
+        background: "var(--nai-paper)",
         padding: 16,
         backgroundImage: "radial-gradient(#ddd 1px, transparent 1.5px)",
         backgroundSize: "18px 18px",
@@ -183,7 +183,7 @@ export function ToolPageStage({
             overflow: "hidden",
             borderRadius: 6,
             border: "1px solid #ddd",
-            background: "#fff",
+            background: "var(--nai-surface)",
             boxShadow: "0 8px 24px rgba(0,0,0,0.25)",
             width: `min(100%, calc((100vh - 220px) * ${w / h}))`,
             maxWidth: "100%",
@@ -218,12 +218,12 @@ export function ToolPageSection({
           padding: "0 10px",
           fontSize: 11,
           fontWeight: 600,
-          color: "#666",
+          color: "var(--nai-muted)",
         }}
       >
         <span style={{ flex: 1 }}>{label}</span>
         {value != null && (
-          <span style={{ fontFamily: "monospace", fontSize: 10.5, color: "#666" }}>{value}</span>
+          <span style={{ fontFamily: "monospace", fontSize: 10.5, color: "var(--nai-muted)" }}>{value}</span>
         )}
       </div>
       {children}
@@ -274,10 +274,10 @@ export function ToolPageToggle({
 export function ToolPageInfo({ label, value }: { label: string; value: string }): React.JSX.Element {
   return (
     <div style={{ display: "flex", height: 32, alignItems: "center", gap: 8, padding: "0 10px", fontSize: 12.5 }}>
-      <span style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "#666" }}>
+      <span style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--nai-muted)" }}>
         {label}
       </span>
-      <span style={{ flexShrink: 0, fontFamily: "monospace", fontSize: 10.5, color: "#666" }}>{value}</span>
+      <span style={{ flexShrink: 0, fontFamily: "monospace", fontSize: 10.5, color: "var(--nai-muted)" }}>{value}</span>
     </div>
   );
 }
