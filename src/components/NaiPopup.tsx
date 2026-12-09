@@ -56,6 +56,7 @@ import {
   fetchNaiSubscription,
   formatAnlasEstimate,
   formatOpusUsageRefill,
+  isOpusUsageDepleted,
   type NaiSubscriptionInfo,
 } from "../lib/naiAnlas";
 import {
@@ -485,7 +486,7 @@ export default function NaiPopup() {
         batchCount: plannedJobCount,
         unencodedVibes: enabledVibes.filter((v) => !vibeEncodingFor(v, model)).length,
         vibeCount: enabledVibes.length,
-        opusUsageExhausted: subscription?.usage?.isNegative,
+        opusUsageExhausted: subscription?.usage ? isOpusUsageDepleted(subscription.usage) : undefined,
       }),
     [
       effModel,
