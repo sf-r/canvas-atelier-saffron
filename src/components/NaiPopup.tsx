@@ -68,6 +68,8 @@ import {
   type NaiHistoryRecord,
 } from "../lib/naiHistory";
 import NaiHistoryPanel from "./NaiHistoryPanel";
+import { addGeneratedToLibrary } from "../lib/naiLibrary";
+import NaiLibraryPanel from "./NaiLibraryPanel";
 import {
   countNaiTokens,
   countSlotCombinations,
@@ -136,7 +138,7 @@ import FormatConverter from "./FormatConverter";
 import { applyNaiTheme, loadNaiThemeId, saveNaiThemeId, type NaiThemeId } from "../lib/naiTheme";
 import type { NaiStyleRestoreJob } from "./NaiStyleRestore";
 
-type NaiTab = "generate" | "director" | "convert" | "history";
+type NaiTab = "generate" | "director" | "convert" | "history" | "library";
 
 function promptToTags(prompt: string): string[] {
   return prompt
@@ -249,6 +251,7 @@ export default function NaiPopup() {
   const [subLoading, setSubLoading] = useState(false);
   const [subError, setSubError] = useState<string | null>(null);
   const [historyRefresh, setHistoryRefresh] = useState(0);
+  const [libraryRefresh, setLibraryRefresh] = useState(0);
   const queueRef = useRef<NaiGenerationQueue | null>(null);
   const genStartRef = useRef<number | null>(null);
 
@@ -786,6 +789,13 @@ export default function NaiPopup() {
         metadata,
       });
       setHistoryRefresh((n) => n + 1);
+      // 라이브러리에도 자동 추가 (nais3의 슬롯 생성 이미지 자동 입고와 동일).
+      try {
+        await addGeneratedToLibrary(image, kind, metadata, thumbnail);
+        setLibraryRefresh((n) => n + 1);
+      } catch {
+        // 라이브러리 저장 실패는 생성을 막지 않는다.
+      }
     } catch {
       // 기록 저장 실패는 생성을 막지 않는다.
     }
@@ -1415,6 +1425,7 @@ export default function NaiPopup() {
             ["director", "Director 도구"],
             ["convert", "포맷 변환"],
             ["history", "기록"],
+            ["library", "라이브러리"],
           ] as [NaiTab, string][]
         ).map(([id, label]) => (
           <button
@@ -2178,6 +2189,16 @@ export default function NaiPopup() {
         {tab === "history" && (
           <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: 12 }}>
             <NaiHistoryPanel refreshSignal={historyRefresh} onLoad={applyHistoryRecord} />
+          </div>
+        )}
+
+        {tab === "library" && (
+          <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: 12 }}>
+            <NaiLibraryPanel
+              refreshSignal={libraryRefresh}
+              onLoad={applyHistoryRecord}
+              onOpenInDirector={(image) => openInDirector(image)}
+            />
           </div>
         )}
       </div>
