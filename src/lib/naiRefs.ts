@@ -32,7 +32,7 @@ export interface NaiVibeItem {
 export interface NaiCharRefItem {
   id: string;
   name: string;
-  /** 전송용으로 가공된 PNG base64 (검정 패딩 캔버스, prepare.ts와 동일). */
+  /** 원본 PNG base64 (전송 시 모델별 형식으로 가공한다 — nais3 prepareCharRefs와 동일). */
   imageBase64: string;
   /** 썸네일 data URL (webp 192×192 cover). */
   thumbnail: string;
@@ -119,6 +119,87 @@ export function preciseReferencePartName(index: number): string {
   return `director_ref_${index}`;
 }
 
+/**
+ * 종류를 바꾸면서 현재 "같은 의상 우선" 상태를 유지한다 (nais3 changeReferenceType과
+ * 동일 — upstream withBaseReferenceType과 같은 의미). 토글이 없는 종류로 바꾸면
+ * 저장값은 그대로 두고, 토글이 있는 종류로 바꾸면 현재 유효값을 고정한다
+ * (미설정이면 현재 종류의 기본값).
+ * `currentType`은 토글 판정에 쓸 현재 종류 — V5 화면에서는 preciseReferenceType으로 바꾼
+ * 표시 종류를, V4.5 화면에서는 저장된 종류 그대로를 넘긴다.
+ * preferSameOutfit이 없는 반환은 "저장값을 건드리지 않는다"는 뜻이라, 호출 쪽에서
+ * undefined를 패치에 넣지 말고 빼야 한다.
+ */
+export function changeReferenceType(
+  currentType: NaiCharRefType,
+  prefer: boolean | undefined,
+  next: NaiCharRefType,
+): { refType: NaiCharRefType; preferSameOutfit?: boolean } {
+  const hasToggle = (type: NaiCharRefType): boolean =>
+    type === "character" || type === "character&style";
+  if (!hasToggle(currentType) || !hasToggle(next)) return { refType: next };
+  const fallback = PREFER_SAME_OUTFIT_DEFAULTS[currentType];
+  return { refType: next, preferSameOutfit: prefer ?? fallback ?? false };
+}
+
+const MEGAPIXEL = 1024 * 1024;
+
+/**
+ * V5 reference buckets: 높이 4096부터 1024까지 64씩 줄이면서, 면적이 1MP 이하가 되는
+ * 가장 넓은 64 배수 너비를 짝지은 세로 버킷 + 뒤집은 가로 버킷 (97개, 웹 번들과 같은 표).
+ * (nais3 src/shared/precise-reference.ts와 동일)
+ */
+export const DIRECTOR_REFERENCE_BUCKETS: readonly (readonly [number, number])[] = (() => {
+  const portrait: [number, number][] = [];
+  for (let height = 4096; height >= 1024; height -= 64) {
+    portrait.push([Math.floor(MEGAPIXEL / height / 64) * 64, height]);
+  }
+  const landscape = portrait
+    .slice(0, -1)
+    .reverse()
+    .map(([width, height]): [number, number] => [height, width]);
+  return [...portrait, ...landscape];
+})();
+
+export interface ReferenceBucket {
+  width: number;
+  height: number;
+  resizeWidth: number;
+  resizeHeight: number;
+  left: number;
+  top: number;
+  unchanged: boolean;
+}
+
+/**
+ * 종횡비가 가장 가까운 버킷을 고르고, 이미지를 cover로 키워 가운데를 자른다
+ * (웹 클라이언트가 V5 레퍼런스에 하는 방식과 동일).
+ */
+export function directorReferenceBucket(width: number, height: number): ReferenceBucket {
+  const aspect = Math.log(Math.max(width, 1) / Math.max(height, 1));
+  let best = DIRECTOR_REFERENCE_BUCKETS[0];
+  let bestDistance = Math.abs(aspect - Math.log(best[0] / best[1]));
+  for (const bucket of DIRECTOR_REFERENCE_BUCKETS) {
+    const distance = Math.abs(aspect - Math.log(bucket[0] / bucket[1]));
+    if (distance < bestDistance) {
+      best = bucket;
+      bestDistance = distance;
+    }
+  }
+  const [bucketWidth, bucketHeight] = best;
+  const scale = Math.max(bucketWidth / width, bucketHeight / height);
+  const resizeWidth = Math.max(Math.floor(width * scale + 0.5), bucketWidth);
+  const resizeHeight = Math.max(Math.floor(height * scale + 0.5), bucketHeight);
+  return {
+    width: bucketWidth,
+    height: bucketHeight,
+    resizeWidth,
+    resizeHeight,
+    left: Math.floor((resizeWidth - bucketWidth) / 2),
+    top: Math.floor((resizeHeight - bucketHeight) / 2),
+    unchanged: width === bucketWidth && height === bucketHeight,
+  };
+}
+
 /** 종류 선택 목록 (V5는 4종·Outfit, 그 외는 5종·Delta 포함). */
 export function charRefTypeOptions(v5: boolean): { value: NaiCharRefType; label: string }[] {
   if (v5) {
@@ -138,12 +219,12 @@ export function charRefTypeOptions(v5: boolean): { value: NaiCharRefType; label:
   ];
 }
 
-/** 카드 배지 — V5는 "C&S 1.0"식, 그 외는 종류 약자. */
+/** 카드 배지 — 종류만 표시한다 (nais3 charRefBadge와 동일: C&S / O / 이니셜). */
 export function charRefBadge(item: NaiCharRefItem, v5: boolean): string {
   const type = v5 ? preciseReferenceType(item.refType) : item.refType;
-  const label =
-    type === "character&style" ? "C&S" : type === "costume" ? "Out" : type[0].toUpperCase();
-  return v5 ? `${label} ${preciseReferenceStrength(item).toFixed(1)}` : label;
+  if (type === "character&style") return "C&S";
+  if (type === "costume") return "O";
+  return type[0].toUpperCase();
 }
 
 // ---------------------------------------------------------------------------
@@ -327,13 +408,31 @@ export async function readImageFile(file: File): Promise<{
 }
 
 /**
- * 캐릭레퍼 이미지 전처리 (prepare.ts와 동일) — OpenAPI 명세 캔버스에 검정 패딩으로 맞춘다.
- * 종횡비 > 1.2 → 1536×1024, < 1/1.2 → 1024×1536, 그 외 → 1472×1472. contain 맞춤.
+ * 캐릭레퍼 이미지 전처리 (nais3 prepareReferenceImage와 동일 — 전송 직전에 모델별 형식으로 맞춘다).
+ * - canvas (V4.5): OpenAPI 명세 캔버스에 검정 패딩으로 맞춘다.
+ *   종횡비 > 1.2 → 1536×1024, < 1/1.2 → 1024×1536, 그 외 → 1472×1472. contain 맞춤.
+ * - bucket (V5): ~1MP 버킷에 cover로 키워 가운데를 자른다 (NovelAI 웹 방식).
+ * 구버전에 저장된 이미지는 이미 캔버스 가공된 것이라 canvas 모드에서는 그대로
+ * (contain 맞춤이 항등 변환) 나오고, bucket 모드에서는 패딩 포함 채로 다시 자른다.
  */
-export async function processCharRefImage(imageBase64: string): Promise<string> {
+export async function processCharRefImage(
+  imageBase64: string,
+  mode: "canvas" | "bucket" = "canvas",
+): Promise<string> {
   const img = await loadImage(`data:image/png;base64,${imageBase64}`);
   const w = img.naturalWidth || 1;
   const h = img.naturalHeight || 1;
+  if (mode === "bucket") {
+    const bucket = directorReferenceBucket(w, h);
+    const c = document.createElement("canvas");
+    c.width = bucket.width;
+    c.height = bucket.height;
+    const ctx = c.getContext("2d")!;
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, bucket.width, bucket.height);
+    ctx.drawImage(img, -bucket.left, -bucket.top, bucket.resizeWidth, bucket.resizeHeight);
+    return dataUrlToBase64(c.toDataURL("image/png"));
+  }
   const ratio = w / h;
   const canvas =
     ratio > 1.2 ? { w: 1536, h: 1024 } : ratio < 1 / 1.2 ? { w: 1024, h: 1536 } : { w: 1472, h: 1472 };

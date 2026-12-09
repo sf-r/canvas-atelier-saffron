@@ -6,20 +6,22 @@
 import { useRef, useState } from "react";
 import {
   PRECISE_REFERENCE_STRENGTH_MAX,
+  changeReferenceType,
   charRefBadge,
   charRefTypeOptions,
   makeThumbnail,
   newCharRefItem,
   newVibeItem,
   preciseReferenceStrength,
+  preciseReferenceType,
   preferSameOutfitOf,
-  processCharRefImage,
   readImageFile,
   vibeEncodedModels,
   type NaiCharRefItem,
   type NaiCharRefType,
   type NaiVibeItem,
 } from "../lib/naiRefs";
+import { referenceTypeForModel } from "../lib/nai";
 import { PRECISE_REFERENCE_ANLAS, VIBE_ENCODE_ANLAS } from "../lib/naiRefs";
 
 function ModalShell({
@@ -375,9 +377,9 @@ export function CharRefOverlay({
         if (!file.type.startsWith("image/")) continue;
         const img = await readImageFile(file);
         const thumb = await makeThumbnail(img.base64);
-        // 전송용 이미지는 NAI 캔버스에 검정 패딩으로 맞춰 둔다 (nais3 prepare.ts와 동일).
-        const processed = await processCharRefImage(img.base64);
-        next.push(newCharRefItem(img.name, processed, thumb));
+        // 원본 그대로 저장한다 — 전송 직전에 현재 모델 형식(canvas/bucket)으로 가공한다
+        // (nais3 prepareCharRefs와 동일).
+        next.push(newCharRefItem(img.name, img.base64, thumb));
       }
       onChange(next);
     } catch {
@@ -419,6 +421,27 @@ export function CharRefOverlay({
       )}
       {items.map((item) => {
         const expanded = expandedId === item.id;
+        // 종류 선택: 이 모델이 고를 수 없는 종류(미지원 Outfit·예전 Delta)도 현재 값이면 보이게 둔다
+        // (nais3 CharRefParams와 동일).
+        const displayType = v5 ? preciseReferenceType(item.refType) : item.refType;
+        const typeOptions = charRefTypeOptions(v5);
+        if (!typeOptions.some((o) => o.value === displayType)) {
+          const fallbackLabel =
+            displayType === "character&style"
+              ? "Character & Style"
+              : displayType === "costume"
+                ? v5
+                  ? "Outfit (의상)"
+                  : "Costume"
+                : displayType === "delta"
+                  ? "Delta"
+                  : displayType === "character"
+                    ? "Character"
+                    : "Style";
+          typeOptions.push({ value: displayType, label: fallbackLabel });
+        }
+        // 이 모델이 받지 않는 종류(예: V4.5의 Outfit)는 전송에서 빠진다.
+        const skipped = referenceTypeForModel(item.refType, model) === null;
         const outfit = v5 ? preferSameOutfitOf(item.refType, item.preferSameOutfit) : null;
         return (
           <div
@@ -521,19 +544,38 @@ export function CharRefOverlay({
                 </div>
                 <ParamRow label="종류">
                   <select
-                    value={v5 ? item.refType : item.refType}
-                    onChange={(e) =>
-                      update(item.id, { refType: e.target.value as NaiCharRefType })
-                    }
+                    value={displayType}
+                    onChange={(e) => {
+                      const next = e.target.value as NaiCharRefType;
+                      // 종류를 바꾸면서 "같은 의상 우선" 상태를 유지한다 (nais3와 동일).
+                      // preferSameOutfit이 없는 반환은 저장값을 건드리지 않는다는 뜻이라
+                      // undefined를 패치에 넣지 않는다.
+                      const patch = changeReferenceType(
+                        displayType,
+                        item.preferSameOutfit,
+                        next,
+                      );
+                      update(
+                        item.id,
+                        patch.preferSameOutfit === undefined
+                          ? { refType: patch.refType }
+                          : patch,
+                      );
+                    }}
                     style={{ flex: 1, padding: 4, fontSize: 12 }}
                   >
-                    {charRefTypeOptions(v5).map((o) => (
+                    {typeOptions.map((o) => (
                       <option key={o.value} value={o.value}>
                         {o.label}
                       </option>
                     ))}
                   </select>
                 </ParamRow>
+                {skipped && (
+                  <p style={{ fontSize: 11, color: "var(--nai-danger-ink)", margin: "0 0 4px" }}>
+                    이 모델에서는 Outfit 레퍼런스를 보내지 않는다.
+                  </p>
+                )}
                 {v5 ? (
                   <>
                     <SliderRow

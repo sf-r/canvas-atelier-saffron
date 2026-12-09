@@ -29,6 +29,7 @@ import {
   base64ToBytes,
   bytesToBase64,
   normalizeInpaintMask,
+  processCharRefImage,
   sha256Hex,
 } from "./naiRefs";
 import {
@@ -113,6 +114,13 @@ export function isMediumEffortModel(model: string): boolean {
 export interface NaiModelCapabilities {
   vibes: boolean;
   characterReferences: boolean;
+  /** Outfit 레퍼런스와 "같은 의상 우선" 토글 */
+  outfitReferences: boolean;
+  /** Fidelity 슬라이더 (충실도); 없으면 충실도는 1로 보낸다 */
+  characterReferenceFidelity: boolean;
+  characterReferenceStrengthMax: number;
+  /** canvas: 검정 패딩 캔버스; bucket: ~1MP 버킷 cover-crop (V5) */
+  characterReferenceImages: "canvas" | "bucket";
   variety: boolean;
   noiseScheduleSelection: boolean;
   transparency: boolean;
@@ -129,6 +137,10 @@ export function modelCapabilities(model: string): NaiModelCapabilities {
       // 앱도 같은 동작을 하므로 capability는 켜 둔다 — 참조가 있는 Medium 요청은
       // High로 자동 전환된다 (handleCharRefsChange + 전송 경로 정규화).
       characterReferences: true,
+      outfitReferences: true,
+      characterReferenceFidelity: false,
+      characterReferenceStrengthMax: 5,
+      characterReferenceImages: "bucket",
       variety: false,
       noiseScheduleSelection: false,
       transparency: true,
@@ -138,6 +150,10 @@ export function modelCapabilities(model: string): NaiModelCapabilities {
   return {
     vibes: true,
     characterReferences: true,
+    outfitReferences: false,
+    characterReferenceFidelity: true,
+    characterReferenceStrengthMax: 1,
+    characterReferenceImages: "canvas",
     variety: true,
     noiseScheduleSelection: true,
     transparency: false,
@@ -151,6 +167,45 @@ export function inpaintingModelFor(model: string): string {
   if (model === "nai-diffusion-5-full") return "nai-diffusion-5-full-inpainting";
   if (model === NAI_V5_FULL_MEDIUM) return `${NAI_V5_FULL_MEDIUM}-inpainting`;
   return model.includes("inpainting") ? model : `${model}-inpainting`;
+}
+
+/**
+ * inpaintingModelFor의 역 — 인페인트 모델 id → 그 인페인트를 요청한 생성 모델.
+ * 4.5 Curated 인페인트는 V4.5 Curated와 V5 Curated가 같이 쓰므로, 원래 요청한 모델(preferred)이
+ * 그 인페인트 모델로 이어지면 그것을, 아니면 V4.5 Curated를 돌려준다. 인페인트 모델이 아니면 그대로.
+ * (nais3 generationModelFor와 동일 — 기록·메타 표시용)
+ */
+export function generationModelFor(model: string, preferred?: string): NaiModelId {
+  if (!model.endsWith("-inpainting")) return model as NaiModelId;
+  if (preferred && !preferred.endsWith("-inpainting") && inpaintingModelFor(preferred) === model) {
+    return preferred as NaiModelId;
+  }
+  return model.slice(0, -"-inpainting".length) as NaiModelId;
+}
+
+/** 이 모델에 보낼 강도 — 0과 모델별 상한 사이로 자른다 (nais3 clampReferenceStrength와 동일). */
+export function clampReferenceStrength(strength: number, model: string): number {
+  return Math.min(Math.max(strength, 0), modelCapabilities(model).characterReferenceStrengthMax);
+}
+
+/** 이 모델에 실제로 보낼 종류 — 미지원 모델의 Outfit은 보내지 않는다 (null). */
+export function referenceTypeForModel(
+  type: NaiCharRefType,
+  model: string,
+): NaiCharRefType | null {
+  if (modelCapabilities(model).outfitReferences) return type;
+  if (type === "costume") return null;
+  return type;
+}
+
+/** 이 요청이 실제로 보낼 레퍼런스 수 (장당 5 Anlas 과금 기준) — 미지원 종류는 빼고 센다. */
+export function sentReferenceCount(
+  types: NaiCharRefType[],
+  model: string,
+  hasMask: boolean,
+): number {
+  if (!referencesAllowed(model, hasMask)) return 0;
+  return types.filter((type) => referenceTypeForModel(type, model) !== null).length;
 }
 
 /**
@@ -713,16 +768,30 @@ export function buildNaiPayload(opts: NaiGenerateOptions): Record<string, unknow
     );
   }
   // V5 Precise Reference는 generateNaiImage가 파트로 준비한 것만 받는다.
-  const preparedRefs: NaiPreparedCharRef[] = refs.map((r) => ({
-    referenceType: r.referenceType,
-    strength: r.strength,
-    fidelity: r.fidelity,
-    imageBase64: r.imageBase64,
-    cacheSecretKey: r.cacheSecretKey,
-    partName: r.partName,
-    preferSameOutfit: r.preferSameOutfit,
-    v5Strength: r.v5Strength,
-  }));
+  // 보낼 레퍼런스만 남긴다 — 미지원 모델의 Outfit은 빼고, 강도는 모델 상한으로 자른다.
+  // V5 인페인트는 레퍼런스를 보내지 않는다 (nais3 buildGenerateImagePayload와 동일).
+  const caps = modelCapabilities(effectiveModel);
+  const preparedRefs: NaiPreparedCharRef[] = (
+    referencesAllowed(effectiveModel, hasMask) ? refs : []
+  ).flatMap((r) => {
+    const referenceType = referenceTypeForModel(r.referenceType, effectiveModel);
+    if (!referenceType) return [];
+    const fidelity = caps.characterReferenceFidelity ? r.fidelity : 1;
+    // V5에서 올린 강도(최대 5)가 V4.5(최대 1)로 그대로 가지 않게 모델 상한으로 자른다.
+    const strength = clampReferenceStrength(r.strength, effectiveModel);
+    return [
+      {
+        referenceType,
+        strength,
+        fidelity,
+        imageBase64: r.imageBase64,
+        cacheSecretKey: r.cacheSecretKey,
+        partName: r.partName,
+        preferSameOutfit: r.preferSameOutfit,
+        v5Strength: r.v5Strength,
+      },
+    ];
+  });
   // 바이브는 V5에서 못 쓴다 (nais3의 silent drop과 동일 — UI 버튼도 막는다).
   const vibes = v5 ? [] : (opts.vibes ?? []);
   for (const v of vibes) {
@@ -971,7 +1040,10 @@ export async function prepareNaiRequest(
   const vibeInputs = caps.vibes ? (opts.vibes ?? []) : [];
   // 레퍼런스 가능 여부 (V5 인페인트는 불가 — Medium + 참조는 위에서 High로 전환된다).
   const refsAllowed = referencesAllowed(effectiveModel, hasMask);
-  const refInputs = opts.characterReferences ?? [];
+  const refInputs = (opts.characterReferences ?? []).filter(
+    // 이 모델이 받지 않는 종류(예: V4.5의 Outfit)는 이미지 처리 없이 건너뛴다 (nais3와 동일).
+    (r) => referenceTypeForModel(r.referenceType, effectiveModel) !== null,
+  );
   if (refInputs.length > 0 && !refsAllowed) {
     throw new NaiError(
       "config",
@@ -997,18 +1069,22 @@ export async function prepareNaiRequest(
     vibes.push({ strength: v.strength, encodedVibeBase64: encoded });
   }
 
-  // 레퍼런스 준비 + multipart 파트.
+  // 레퍼런스 준비 + multipart 파트 — 전송 직전에 모델별 형식으로 가공한다
+  // (nais3 prepareCharRefs와 동일: 저장된 원본을 canvas/bucket으로 맞춘다).
   const parts = new Map<string, Uint8Array<ArrayBuffer>>();
   let preparedRefs: NaiPreparedCharRef[] = [];
   if (refInputs.length > 0) {
+    const refMode = modelCapabilities(effectiveModel).characterReferenceImages;
     if (isV5Model(effectiveModel)) {
       // V5 Precise Reference — 이미지는 multipart 파트로, payload에는 SHA-256 키와 파트 이름만.
+      // 캐시 키는 보내는 PNG(가공된 것)의 SHA-256이다.
       preparedRefs = await Promise.all(
         refInputs.map(async (r, index) => {
           if (!r.imageBase64) {
             throw new NaiError("config", "레퍼런스 이미지가 없다.");
           }
-          const bytes = base64ToBytes(r.imageBase64);
+          const processed = await processCharRefImage(r.imageBase64, refMode);
+          const bytes = base64ToBytes(processed);
           const partName = preciseReferencePartName(index);
           parts.set(partName, bytes);
           return {
@@ -1023,14 +1099,18 @@ export async function prepareNaiRequest(
         }),
       );
     } else {
-      preparedRefs = refInputs.map((r) => ({
-        referenceType: r.referenceType,
-        strength: r.strength,
-        fidelity: r.fidelity,
-        imageBase64: r.imageBase64,
-        preferSameOutfit: r.preferSameOutfit,
-        v5Strength: r.v5Strength,
-      }));
+      preparedRefs = await Promise.all(
+        refInputs.map(async (r) => ({
+          referenceType: r.referenceType,
+          strength: r.strength,
+          fidelity: r.fidelity,
+          imageBase64: r.imageBase64
+            ? await processCharRefImage(r.imageBase64, refMode)
+            : undefined,
+          preferSameOutfit: r.preferSameOutfit,
+          v5Strength: r.v5Strength,
+        })),
+      );
     }
   }
 
