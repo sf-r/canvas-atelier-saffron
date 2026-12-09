@@ -21,6 +21,7 @@ import {
 } from "./naiPrompt";
 import type { NaiCharacterPromptInput } from "./nai";
 import type { NaiStyleRestoreRequest } from "./naiPngMetadata";
+import type { NaiSceneQueueRequest } from "./naiScene";
 
 /** 재시도 대상 HTTP 상태 — 전이성(rate-limit/서버 일시 오류)만. 4xx 클라이언트 오류는 제외. */
 const RETRYABLE_STATUS = new Set([408, 429, 500, 502, 503, 504]);
@@ -55,6 +56,8 @@ export interface NaiQueueJob {
   slotLabel: string;
   /** 그림체 복구 작업이면 메타데이터에서 만든 요청 (모델·파라미터·원본이 장마다 다르다). */
   restore?: NaiStyleRestoreRequest;
+  /** 씬 작업이면 씬 요청 (모델·파라미터·원본·레퍼런스가 장마다 다르다). */
+  scene?: NaiSceneQueueRequest;
 }
 
 /**
