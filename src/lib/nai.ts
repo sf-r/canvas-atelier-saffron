@@ -124,8 +124,11 @@ export function modelCapabilities(model: string): NaiModelCapabilities {
   if (isV5Model(model)) {
     return {
       vibes: false,
-      // V5는 Precise Reference. Medium Effort는 공지·캡처에 없어 뺀다.
-      characterReferences: !isMediumEffortModel(model),
+      // V5는 Precise Reference. Medium은 공식 웹에서 참조를 안 받지만
+      // (참조가 있으면 Medium 버튼 비활성화, 참조 추가 시 High로 자동 전환),
+      // 앱도 같은 동작을 하므로 capability는 켜 둔다 — 참조가 있는 Medium 요청은
+      // High로 자동 전환된다 (handleCharRefsChange + 전송 경로 정규화).
+      characterReferences: true,
       variety: false,
       noiseScheduleSelection: false,
       transparency: true,
@@ -167,6 +170,17 @@ export function effortOf(model: string): NaiEffort {
 export function withEffort(model: string, effort: NaiEffort): string {
   if (!hasEffortToggle(model)) return model;
   return effort === "medium" ? NAI_V5_FULL_MEDIUM : "nai-diffusion-5-full";
+}
+
+/**
+ * NAI 공식 동작: Precise Reference는 High effort가 필요하다.
+ * (공식 웹은 참조가 있으면 Medium 버튼을 비활성화하고, 참조를 추가하면 High로
+ * 자동 전환한다.) 참조가 있는 요청은 High 모델로 보내야 하므로, Medium + 참조면
+ * High 모델 id를 돌려준다. 인페인트 모델 id에는 토글이 없어 그대로 둔다.
+ */
+export function withHighEffortForReferences(model: string, hasReferences: boolean): string {
+  if (!hasReferences || !hasEffortToggle(model)) return model;
+  return withEffort(model, "high");
 }
 
 /**
@@ -641,6 +655,13 @@ export function buildNaiPayload(opts: NaiGenerateOptions): Record<string, unknow
   if (hasMask && !effectiveModel.includes("inpainting")) {
     effectiveModel = inpaintingModelFor(effectiveModel);
   }
+  // NAI 공식: 참조는 High effort가 필요하다. UI에서 참조를 켤 때 이미 High로
+  // 전환하지만, 저장된 씬 파라미터 등 낡은 Medium 요청이 들어오면 여기서 High로
+  // 바꿔서 보낸다 (참조가 실제로 있을 때만 — 없으면 Medium 그대로).
+  // 인페인트 모델 id에는 토글이 없어 전환이 안 일어난다.
+  if ((opts.characterReferences ?? []).length > 0) {
+    effectiveModel = withHighEffortForReferences(effectiveModel, true);
+  }
   const v5 = isV5Model(effectiveModel);
   const medium = isMediumEffortModel(effectiveModel);
   // Medium effort는 steps·sampler·UC 프리셋을 고정하고 사용자 UC를 비우며
@@ -680,7 +701,7 @@ export function buildNaiPayload(opts: NaiGenerateOptions): Record<string, unknow
   const charCenter = (c: (typeof activeChars)[number]): { x: number; y: number } =>
     useCoords ? (c.center ?? { x: 0.5, y: 0.5 }) : { x: 0.5, y: 0.5 };
 
-  // 레퍼런스 가능 여부 — V5 인페인트·Medium은 불가 (nais3 referencesAllowed와 동일).
+  // 레퍼런스 가능 여부 — V5 인페인트는 불가 (Medium + 참조는 위에서 High로 전환된다).
   const refsAllowed = referencesAllowed(effectiveModel, hasMask);
   const refs = opts.characterReferences ?? [];
   if (refs.length > 0 && !refsAllowed) {
@@ -688,7 +709,7 @@ export function buildNaiPayload(opts: NaiGenerateOptions): Record<string, unknow
       "config",
       hasMask && isV5Model(effectiveModel)
         ? "V5에서는 인페인트와 레퍼런스(Precise Reference)를 함께 쓸 수 없습니다."
-        : "이 모델에서는 레퍼런스를 쓸 수 없습니다 (Medium effort 포함).",
+        : "이 모델에서는 레퍼런스를 쓸 수 없습니다.",
     );
   }
   // V5 Precise Reference는 generateNaiImage가 파트로 준비한 것만 받는다.
@@ -934,14 +955,21 @@ export async function prepareNaiRequest(
     opts.effort === "medium" && opts.model === "nai-diffusion-5-full"
       ? NAI_V5_FULL_MEDIUM
       : opts.model;
-  const effectiveModel =
+  let effectiveModel =
     hasMask && !baseEffModel.includes("inpainting")
       ? inpaintingModelFor(baseEffModel)
       : baseEffModel;
+  // NAI 공식: 참조는 High effort가 필요하다. UI에서 참조를 켤 때 이미 High로
+  // 전환하지만, 저장된 씬 파라미터 등 낡은 Medium 요청이 들어오면 여기서 High로
+  // 바꿔서 보낸다 (참조가 실제로 있을 때만 — 없으면 Medium 그대로).
+  // 인페인트면 참조가 없어 전환이 안 일어난다 (V5 인페인트 + 참조는 아래에서 막는다).
+  if ((opts.characterReferences ?? []).length > 0) {
+    effectiveModel = withHighEffortForReferences(effectiveModel, true);
+  }
   const caps = modelCapabilities(effectiveModel);
   // 바이브는 V5에서 못 쓴다 (UI 버튼도 막지만 여기서도 걸러 Anlas 낭비를 막는다).
   const vibeInputs = caps.vibes ? (opts.vibes ?? []) : [];
-  // 레퍼런스 가능 여부 (V5 인페인트·Medium은 불가).
+  // 레퍼런스 가능 여부 (V5 인페인트는 불가 — Medium + 참조는 위에서 High로 전환된다).
   const refsAllowed = referencesAllowed(effectiveModel, hasMask);
   const refInputs = opts.characterReferences ?? [];
   if (refInputs.length > 0 && !refsAllowed) {
@@ -949,7 +977,7 @@ export async function prepareNaiRequest(
       "config",
       hasMask && isV5Model(effectiveModel)
         ? "V5에서는 인페인트와 레퍼런스(Precise Reference)를 함께 쓸 수 없습니다."
-        : "이 모델에서는 레퍼런스를 쓸 수 없습니다 (Medium effort 포함).",
+        : "이 모델에서는 레퍼런스를 쓸 수 없습니다.",
     );
   }
 
