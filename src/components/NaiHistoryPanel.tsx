@@ -17,6 +17,11 @@ import {
   searchDocumentFromHistory,
   type NaiImageSearchFilter,
 } from "../lib/naiSearch";
+import {
+  stripExtension,
+  type NaiRefKind,
+  type NaiRefSendSource,
+} from "../lib/naiRefs";
 import NaiImageSearchBar from "./NaiImageSearchBar";
 
 function kindLabel(kind: NaiHistoryRecord["kind"]): string {
@@ -38,10 +43,13 @@ function loadFilter(): NaiImageSearchFilter {
 
 export default function NaiHistoryPanel({
   onLoad,
+  onSendToRef,
   refreshSignal,
 }: {
   /** 기록 클릭 — 메타데이터를 폼에 불러온다. */
   onLoad: (record: NaiHistoryRecord) => void;
+  /** 참조로 보내기 — 이미지를 바이브/캐릭터 레퍼런스 저장소로 바로 보낸다. */
+  onSendToRef: (kind: NaiRefKind, sources: NaiRefSendSource[]) => void;
   /** 바뀔 때마다 목록을 다시 읽는다 (새 생성 완료 시). */
   refreshSignal: number;
 }) {
@@ -142,8 +150,28 @@ export default function NaiHistoryPanel({
                 <br />
                 {new Date(r.createdAt).toLocaleString()}
               </p>
-              <div style={{ display: "flex", gap: 4 }}>
+              <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
                 <button onClick={() => onLoad(r)}>불러오기</button>
+                <button
+                  onClick={() =>
+                    onSendToRef("vibe", [
+                      { name: stripExtension(r.filename), dataUrl: r.thumbnail },
+                    ])
+                  }
+                  title="기록에는 썸네일(240px)만 있어 화질이 낮다"
+                >
+                  바이브로 보내기
+                </button>
+                <button
+                  onClick={() =>
+                    onSendToRef("charref", [
+                      { name: stripExtension(r.filename), dataUrl: r.thumbnail },
+                    ])
+                  }
+                  title="기록에는 썸네일(240px)만 있어 화질이 낮다"
+                >
+                  레퍼런스로 보내기
+                </button>
                 <button onClick={() => void handleDelete(r.id)}>기록에서 삭제</button>
               </div>
             </div>
