@@ -139,17 +139,30 @@ export function sortLibraryItems(
   }
 }
 
-/** 검색어 — 이름·파일명·프롬프트 부분 일치, 숫자면 시드 정확 일치 (nais3 검색 축약). */
+import {
+  computeSearchFacets,
+  matchesLibraryFilter,
+  searchDocumentFromLibrary,
+  type NaiImageSearchFilter,
+  type NaiSearchFacets,
+} from "./naiSearch";
+
+/** 검색어 — 이름·파일명·프롬프트·작가·캐릭터·모델·종류·시드 (nais3 검색 문법).
+ * 문자열 검색어만 받는 옛 호출용 래퍼 — matchesLibraryFilter와 같은 규칙에,
+ * 숫자만 입력하면 시드 정확 일치도 본다 (기존 동작 유지). */
 export function matchesLibraryQuery(item: NaiLibraryItem, query: string): boolean {
-  const q = query.trim().toLowerCase();
+  const q = query.trim();
   if (!q) return true;
-  const hay = [item.name, item.filename, item.metadata?.prompt ?? ""]
-    .join("\n")
-    .toLowerCase();
-  if (hay.includes(q)) return true;
+  if (matchesLibraryFilter(item, { query: q })) return true;
   const asNum = Number(q);
   if (Number.isInteger(asNum) && item.seed === asNum) return true;
   return false;
+}
+
+/** 라이브러리 전체의 검색 패싯 (모델·종류·상위 작가) — 필터 팝오버용. */
+export async function listLibraryFacets(): Promise<NaiSearchFacets> {
+  const all = await getAllItems();
+  return computeSearchFacets(all.map((item) => searchDocumentFromLibrary(item)));
 }
 
 /** 폴더 목록 (만든 순서). */
@@ -208,16 +221,30 @@ export async function folderStats(): Promise<
 /**
  * 이미지 목록 — 검색 중이면 전 폴더에서 찾는다 (nais3 searchAllStacks와 동일).
  * 검색 중이 아니면 해당 폴더(미분류는 null)만 본다.
+ * filter가 있으면 필터 조건으로 찾고, 없으면 query(옛 문자열 검색)를 쓴다.
  */
 export async function listLibraryItems(
   folderId: string | null,
-  opts: { sort: NaiLibrarySort; offset?: number; limit?: number; query?: string },
+  opts: {
+    sort: NaiLibrarySort;
+    offset?: number;
+    limit?: number;
+    query?: string;
+    filter?: NaiImageSearchFilter;
+  },
 ): Promise<{ items: NaiLibraryItem[]; total: number }> {
   const all = await getAllItems();
+  const folders = await getAllFolders();
+  const folderNameOf = (id: string | null): string | null =>
+    folders.find((f) => f.id === id)?.name ?? null;
+  const filter = opts.filter;
+  const hasFilter = !!filter && Object.keys(filter).length > 0;
   const query = opts.query?.trim() ?? "";
-  const filtered = all.filter((item) =>
-    query ? matchesLibraryQuery(item, query) : item.folderId === folderId,
-  );
+  const filtered = all.filter((item) => {
+    if (hasFilter) return matchesLibraryFilter(item, filter, folderNameOf(item.folderId));
+    if (query) return matchesLibraryQuery(item, query);
+    return item.folderId === folderId;
+  });
   const sorted = sortLibraryItems(filtered, opts.sort);
   const offset = opts.offset ?? 0;
   const limit = opts.limit ?? NAI_LIBRARY_PAGE;
