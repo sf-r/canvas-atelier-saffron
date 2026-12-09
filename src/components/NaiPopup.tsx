@@ -21,6 +21,7 @@ import {
   fitNaiGenerationResolution,
   generateNaiImage,
   generationDefaultsForModel,
+  generationModelFor,
   getActiveNaiKey,
   hasEffortToggle,
   inpaintingModelFor,
@@ -36,6 +37,7 @@ import {
   saveCustomNaiSizes,
   saveNaiKey,
   saveSeedLocked,
+  sentReferenceCount,
 } from "../lib/nai";
 import type {
   NaiCharRefInput,
@@ -496,7 +498,12 @@ export default function NaiPopup() {
           Boolean(source?.maskBase64),
           i2iStrength,
         ),
-        charRefCount: enabledRefs.length,
+        // 레퍼런스 비용은 실제로 보내는 것만 센다 (미지원 Outfit은 제외 — nais3와 동일).
+        charRefCount: sentReferenceCount(
+          enabledRefs.map((r) => r.refType),
+          effModel,
+          Boolean(source?.maskBase64),
+        ),
         isOpus: subscription?.tier === "opus",
         batchCount: plannedJobCount,
         unencodedVibes: enabledVibes.filter((v) => !vibeEncodingFor(v, model)).length,
@@ -845,7 +852,9 @@ export default function NaiPopup() {
   /** 기록 불러오기 — 프롬프트·파라미터·시드를 생성 폼에 채운다 (nais3 기록 클릭과 동일). */
   function applyHistoryRecord(record: NaiHistoryRecord) {
     const m = record.metadata;
-    setModel(m.model);
+    // 인페인트 모델 id로 저장된 기록이면 원래 생성 모델로 되돌린다
+    // (4.5 Curated 인페인트는 V4.5/V5 Curated가 같이 쓰므로, 지금 모델이 그쪽이면 지금 모델을 쓴다).
+    setModel(generationModelFor(m.model, model));
     setWidth(m.width);
     setHeight(m.height);
     setSteps(m.steps);
