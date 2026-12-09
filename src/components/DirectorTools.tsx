@@ -91,6 +91,8 @@ interface DirectorToolsProps {
   queueItems: NaiQueueItem[];
   /** 그림체 복구 작업을 생성 큐에 넣는다 (NaiPopup의 handleRestoreEnqueue). */
   onEnqueueRestore: (jobs: NaiStyleRestoreJob[]) => NaiQueueItem[] | null;
+  /** AI 도구 실행 전 upstream 가드 확인 (NaiPopup의 checkDirectorGuard). 막히면 이유 문장, 통과면 null. */
+  checkDirectorGuard?: (method: DirectorAiToolId, width: number, height: number) => string | null;
 }
 
 function dataUrlToBlob(dataUrl: string): Promise<Blob> {
@@ -151,7 +153,7 @@ function CostChip({ cost }: { cost: number | null }) {
 type EditorKind = { kind: "mosaic" | "pixelate"; autoCensor: boolean };
 
 export default function DirectorTools(props: DirectorToolsProps) {
-  const { image, saveFolder, onImageChange, onAppendToPrompt, naiToken, isOpus, queueItems, onEnqueueRestore } = props;
+  const { image, saveFolder, onImageChange, onAppendToPrompt, naiToken, isOpus, queueItems, onEnqueueRestore, checkDirectorGuard } = props;
   const [tool, setTool] = useState<DirectorTool>("auto-censor");
   const [history, setHistory] = useState<LoadedImage[]>(image ? [image] : []);
   const [historyIdx, setHistoryIdx] = useState(0);
@@ -287,6 +289,15 @@ export default function DirectorTools(props: DirectorToolsProps) {
     if (!naiToken.trim()) {
       setMessage({ text: "NAI 토큰을 먼저 입력해 주세요 (생성 탭에서 입력).", kind: "error" });
       return;
+    }
+    // Anlas 보호 — AI 도구는 큐를 거치지 않으므로 실행 전에 직접 확인한다
+    // (nais3 anlasGuardBlockForDirect와 동일).
+    if (checkDirectorGuard) {
+      const blocked = checkDirectorGuard(id, current.width, current.height);
+      if (blocked) {
+        setMessage({ text: blocked, kind: "error" });
+        return;
+      }
     }
     const cost = costOf(id);
     setBusy(true);

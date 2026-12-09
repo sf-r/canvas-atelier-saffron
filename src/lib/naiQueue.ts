@@ -12,6 +12,8 @@
 // - 대기 중 항목은 취소하면 'cancelled', 생성 중 항목은 AbortController로 중단한다.
 
 import { NaiError, type NaiGeneratedImage } from "./nai";
+import type { AnlasCharge } from "./naiGuard";
+import type { SpendingGuardRequest } from "./naiSpendingGuard";
 import {
   MAX_SLOT_QUEUE,
   countSlotCombinations,
@@ -58,6 +60,12 @@ export interface NaiQueueJob {
   restore?: NaiStyleRestoreRequest;
   /** 씬 작업이면 씬 요청 (모델·파라미터·원본·레퍼런스가 장마다 다르다). */
   scene?: NaiSceneQueueRequest;
+  /**
+   * 가드 판정용 — 예약할 때 미리 계산해 둔다 (장마다 보내기 직전 다시 확인한다).
+   * guardCharge는 이 1장의 upstream 가드 요금, spendingRequest는 0 보호 계정 판정용.
+   */
+  guardCharge?: AnlasCharge;
+  spendingRequest?: SpendingGuardRequest;
 }
 
 /**
@@ -163,12 +171,24 @@ export type NaiQueueGenerateFn = (
   onProgress: NaiQueueProgressFn,
 ) => Promise<NaiGeneratedImage>;
 
+/** 가드가 막은 요청 — 큐는 이 오류를 받으면 남은 예약까지 멈춘다 (nais3 AnlasGuardError와 동일). */
+export class NaiGuardError extends Error {
+  readonly haltQueue = true;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "NaiGuardError";
+  }
+}
+
 export interface NaiQueueEvents {
   onChange: (items: NaiQueueItem[]) => void;
   /** 한 장이 완성될 때마다 (결과 표시·기록 저장용). */
   onItemDone?: (item: NaiQueueItem, image: NaiGeneratedImage) => void;
   /** 한 장이 실패할 때마다. */
   onItemFailed?: (item: NaiQueueItem, error: string) => void;
+  /** 가드가 큐를 멈췄을 때 — 멈춘 이유와 함께 멈춘 예약 수. */
+  onGuardHalt?: (message: string, stopped: number) => void;
 }
 
 /** 브라우저 로컬 생성 큐. 팝업이 열려 있는 동안만 살아있다. */
@@ -235,7 +255,16 @@ export class NaiGenerationQueue {
     this.cancel(this.items.map((i) => i.id));
   }
 
-  async run(generate: NaiQueueGenerateFn, onProgress: NaiQueueProgressFn): Promise<void> {
+  /**
+   * 큐 실행. guardCheck가 있으면 장마다 보내기 직전에 확인한다 (nais3 메인 큐의
+   * enforceGenerationGuard와 같은 위치). 막히면 그 장은 실패로 남기고 남은 대기
+   * 항목은 취소한 뒤 멈춘다.
+   */
+  async run(
+    generate: NaiQueueGenerateFn,
+    onProgress: NaiQueueProgressFn,
+    guardCheck?: (job: NaiQueueJob) => Promise<string | null>,
+  ): Promise<void> {
     if (this.running) return;
     this.running = true;
     try {
@@ -247,6 +276,18 @@ export class NaiGenerationQueue {
           next.error = "큐 작업을 찾을 수 없다.";
           this.events.onChange?.(this.snapshot);
           continue;
+        }
+        if (guardCheck) {
+          const blocked = await guardCheck(job);
+          if (blocked) {
+            next.state = "failed";
+            next.error = blocked;
+            this.events.onItemFailed?.(next, blocked);
+            const stopped = this.haltPending();
+            this.events.onGuardHalt?.(blocked, stopped);
+            this.events.onChange?.(this.snapshot);
+            break;
+          }
         }
         next.state = "generating";
         const controller = new AbortController();
@@ -260,6 +301,15 @@ export class NaiGenerationQueue {
         } catch (e) {
           if (controller.signal.aborted || isAbortError(e)) {
             next.state = "cancelled";
+          } else if (e instanceof NaiGuardError) {
+            // 생성 함수가 던진 가드 차단 — 남은 예약까지 멈춘다.
+            next.state = "failed";
+            next.error = e.message;
+            this.events.onItemFailed?.(next, e.message);
+            const stopped = this.haltPending();
+            this.events.onGuardHalt?.(e.message, stopped);
+            this.events.onChange?.(this.snapshot);
+            break;
           } else {
             next.state = "failed";
             next.error = e instanceof Error ? e.message : String(e);
@@ -278,6 +328,18 @@ export class NaiGenerationQueue {
       this.running = false;
       this.events.onChange?.(this.snapshot);
     }
+  }
+
+  /** 남은 대기 항목을 취소하고, 취소한 장수를 돌려준다. */
+  private haltPending(): number {
+    let stopped = 0;
+    for (const item of this.items) {
+      if (item.state === "pending") {
+        item.state = "cancelled";
+        stopped++;
+      }
+    }
+    return stopped;
   }
 
   /**

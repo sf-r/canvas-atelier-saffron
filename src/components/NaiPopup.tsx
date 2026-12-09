@@ -62,6 +62,28 @@ import {
   type NaiSubscriptionInfo,
 } from "../lib/naiAnlas";
 import {
+  anlasGuardEnabled,
+  checkAnlasGuard,
+  directorCharge,
+  formatAnlasGuardBlock,
+  formatAnlasPaidReasons,
+  generationCharge,
+  loadNaiGuardSettings,
+  normalizeDailyAnlasCap,
+  saveNaiGuardSettings,
+  type AnlasCharge,
+  type AnlasGuardSettings,
+} from "../lib/naiGuard";
+import {
+  accountSpendingBlocker,
+  loadNaiSpendingGuard,
+  requestSpendingBlocker,
+  saveNaiSpendingGuard,
+  type SpendingGuardRequest,
+} from "../lib/naiSpendingGuard";
+import { anlasUsage, logBalance, naiAccountKey } from "../lib/naiAnlasLog";
+import type { DirectorAiMethod } from "../lib/naiDirector";
+import {
   NaiGenerationQueue,
   planNaiQueueJobs,
   type NaiQueueItem,
@@ -271,6 +293,26 @@ export default function NaiPopup() {
   const [subscription, setSubscription] = useState<NaiSubscriptionInfo | null>(null);
   const [subLoading, setSubLoading] = useState(false);
   const [subError, setSubError] = useState<string | null>(null);
+  // Anlas 보호 (무료 범위 지킴이 + Anlas 0 보호) — 기본 켜짐, 설정에서 끌 수 있다.
+  const [guard, setGuard] = useState<AnlasGuardSettings>(() => loadNaiGuardSettings());
+  const [spendingGuard, setSpendingGuard] = useState<boolean>(() => loadNaiSpendingGuard());
+  const [spentToday, setSpentToday] = useState<number | null>(() => {
+    try {
+      return anlasUsage().today;
+    } catch {
+      return null;
+    }
+  });
+  // 상한 입력란 — 입력 중에는 그대로 두고 blur/Enter 때 확정한다 (nais3와 동일).
+  const [capText, setCapText] = useState<string>(() => String(loadNaiGuardSettings().dailyCap));
+  useEffect(() => {
+    setCapText(String(guard.dailyCap));
+  }, [guard.dailyCap]);
+  // 비동기 큐 콜백에서 최신 구독 정보를 읽는다.
+  const subscriptionRef = useRef<NaiSubscriptionInfo | null>(null);
+  useEffect(() => {
+    subscriptionRef.current = subscription;
+  }, [subscription]);
   const [historyRefresh, setHistoryRefresh] = useState(0);
   const [libraryRefresh, setLibraryRefresh] = useState(0);
   const [sceneRefresh, setSceneRefresh] = useState(0);
@@ -439,12 +481,100 @@ export default function NaiPopup() {
       const info = await fetchNaiSubscription(key);
       setSubscription(info);
       setSubError(null);
+      // 받은 잔액을 스냅샷 로그에 남긴다 — 오늘 사용량(하루 상한 판정)의 기준점이 된다.
+      logBalance(info.anlasFixed + info.anlasPurchased, naiAccountKey(key));
+      setSpentToday(anlasUsage().today);
     } catch (e) {
       setSubscription(null);
       setSubError(e instanceof Error ? e.message : "구독 정보를 불러오지 못했다.");
     } finally {
       setSubLoading(false);
     }
+  }
+
+  /** 가드 설정 바꾸기 (localStorage 저장). */
+  function changeGuard(patch: Partial<AnlasGuardSettings>) {
+    setGuard((prev) => {
+      const next = { ...prev, ...patch };
+      saveNaiGuardSettings(next);
+      return next;
+    });
+  }
+
+  function changeSpendingGuard(enabled: boolean) {
+    setSpendingGuard(enabled);
+    saveNaiSpendingGuard(enabled);
+  }
+
+  /** 0 보호 계정 판정에 쓸 지금 구독 상태 (구독 조회 실패면 tier null). */
+  function currentSpendingStatus(): { tier: string | null; usage?: NaiSubscriptionInfo["usage"]; expired?: boolean } {
+    const sub = subscriptionRef.current;
+    return { tier: sub?.tier ?? null, usage: sub?.usage, expired: sub?.expired };
+  }
+
+  /**
+   * 요청 묶음 전체에 대한 upstream 가드 판정 (예약 전 미리 확인용).
+   * 판정 전에 지금 잔액을 먼저 기록해 오늘 사용량에 직전 생성분까지 들어가게 한다
+   * (nais3 spentToday와 동일). extraSpent는 이번 배치에서 이미 보낸 분(큐 실행 중 누적).
+   */
+  function guardBlockForCharges(charges: AnlasCharge[], extraSpent = 0): string | null {
+    if (!anlasGuardEnabled(guard)) return null;
+    if (charges.every((charge) => charge.cost === 0)) return null;
+    const sub = subscriptionRef.current;
+    const key = getActiveNaiKey();
+    if (sub && key) {
+      logBalance(sub.anlasFixed + sub.anlasPurchased, naiAccountKey(key));
+    }
+    const spent = anlasUsage().today + extraSpent;
+    setSpentToday(spent);
+    const block = checkAnlasGuard(guard, charges, spent);
+    return block ? formatAnlasGuardBlock(block) : null;
+  }
+
+  /**
+   * 큐 실행 중 장마다 부르는 가드 확인 (nais3 enforceGenerationGuard와 같은 위치).
+   * job에 미리 붙여 둔 요금·0 보호 요청 정보를 쓴다. 배치 안에서 이미 보낸 분은
+   * spentRef에 누적해 하루 상한 판정에 넣는다 (nais3는 장마다 잔액을 새로 받지만,
+   * Atelier는 배치 시작 잔액 + 누적분으로 판정하고 배치 뒤에 잔액을 새로 받는다).
+   */
+  function makeQueueGuardCheck(spentRef: { current: number }) {
+    return async (job: NaiQueueJob): Promise<string | null> => {
+      if (job.guardCharge && job.guardCharge.cost > 0 && anlasGuardEnabled(guard)) {
+        const blocked = await guardBlockForCharges([job.guardCharge], spentRef.current);
+        if (blocked) return blocked;
+        spentRef.current += job.guardCharge.cost;
+      }
+      if (spendingGuard && job.spendingRequest) {
+        const blocker = accountSpendingBlocker(job.spendingRequest, currentSpendingStatus());
+        if (blocker) return `Anlas 0 보호: ${blocker}`;
+      }
+      return null;
+    };
+  }
+
+  /** 가드가 큐를 멈췄을 때 — 이유와 함께 멈춘 예약 수를 알린다 (nais3 queue:halted와 동일). */
+  function handleQueueGuardHalt(message: string, stopped: number) {
+    setMessage({
+      text: stopped > 0 ? `${message} 남은 예약 ${stopped}장도 멈췄습니다.` : message,
+      kind: "error",
+    });
+  }
+
+  /**
+   * 디렉터 AI 도구 실행 전 upstream 가드 확인 (nais3 anlasGuardBlockForDirect와 동일).
+   * 큐를 거치지 않는 단발 요청이라, 큐 생성과 동시에 보내면 서로의 비용을 모른 채
+   * 통과해 하루 상한을 한 요청분만큼 넘을 수 있다 — 직접 누른 단발 요청이라 감수한다.
+   */
+  function checkDirectorGuard(
+    method: DirectorAiMethod | "upscale",
+    width: number,
+    height: number,
+  ): string | null {
+    if (!anlasGuardEnabled(guard)) return null;
+    const sub = subscriptionRef.current;
+    const charge = directorCharge(method, width, height, sub?.tier === "opus", sub !== null);
+    if (charge.cost <= 0) return null;
+    return guardBlockForCharges([charge]);
   }
 
   // 팝업 열 때 구독 정보를 한 번 불러온다.
@@ -486,30 +616,33 @@ export default function NaiPopup() {
   }, [effectivePrompt, negativePrompt, characters, slots, count]);
 
   // Anlas 예상 비용 (nais3 estimateAnlas와 동일 계산식).
-  const anlasEstimate = useMemo(
-    () =>
-      estimateAnlas({
-        model: effModel,
-        width,
-        height,
-        steps: effectiveSteps(effModel, shownSteps),
-        strength: effectiveGenerationStrength(
-          Boolean(source),
-          Boolean(source?.maskBase64),
-          i2iStrength,
-        ),
-        // 레퍼런스 비용은 실제로 보내는 것만 센다 (미지원 Outfit은 제외 — nais3와 동일).
-        charRefCount: sentReferenceCount(
-          enabledRefs.map((r) => r.refType),
-          effModel,
-          Boolean(source?.maskBase64),
-        ),
-        isOpus: subscription?.tier === "opus",
-        batchCount: plannedJobCount,
-        unencodedVibes: enabledVibes.filter((v) => !vibeEncodingFor(v, model)).length,
-        vibeCount: enabledVibes.length,
-        opusUsageExhausted: subscription?.usage ? isOpusUsageDepleted(subscription.usage) : undefined,
-      }),
+  // estimateInput은 가드 판정(generationCharge)과도 공유한다 — 같은 요청이면 같은 요금.
+  // 주의: 모델은 큐에 들어간 그대로(전환 전 Medium) 기준이다. nais3 메인 가드도
+  // High 전환이 일어나는 파이프라인보다 먼저 판정하므로, 참조가 있으면 Medium/High
+  // 어느 쪽이든 유료로 판단해 막는 결정 자체는 같다.
+  const estimateInput = useMemo(
+    () => ({
+      model: effModel,
+      width,
+      height,
+      steps: effectiveSteps(effModel, shownSteps),
+      strength: effectiveGenerationStrength(
+        Boolean(source),
+        Boolean(source?.maskBase64),
+        i2iStrength,
+      ),
+      // 레퍼런스 비용은 실제로 보내는 것만 센다 (미지원 Outfit은 제외 — nais3와 동일).
+      charRefCount: sentReferenceCount(
+        enabledRefs.map((r) => r.refType),
+        effModel,
+        Boolean(source?.maskBase64),
+      ),
+      isOpus: subscription?.tier === "opus",
+      batchCount: plannedJobCount,
+      unencodedVibes: enabledVibes.filter((v) => !vibeEncodingFor(v, model)).length,
+      vibeCount: enabledVibes.length,
+      opusUsageExhausted: subscription?.usage ? isOpusUsageDepleted(subscription.usage) : undefined,
+    }),
     [
       effModel,
       width,
@@ -524,6 +657,133 @@ export default function NaiPopup() {
       model,
     ],
   );
+
+  const anlasEstimate = useMemo(() => estimateAnlas(estimateInput), [estimateInput]);
+
+  // 무료 범위 지킴이를 켰으면 막힐 요청을 생성 전에 미리 알린다 (실제 차단은 큐 실행 시).
+  const guardPaidReasons = useMemo(
+    () =>
+      guard.blockPaid
+        ? generationCharge(estimateInput, subscription !== null).reasons
+        : [],
+    [guard.blockPaid, estimateInput, subscription],
+  );
+
+  /** 일반 생성 1장의 가드 요금 (바이브 인코딩비는 제외 — 예약 전 미리 확인에서 한 번만 센다). */
+  function formJobCharge(): AnlasCharge {
+    return generationCharge(
+      { ...estimateInput, batchCount: 1, unencodedVibes: 0 },
+      subscriptionRef.current !== null,
+    );
+  }
+
+  /** 일반 생성의 0 보호 요청 정보. */
+  function formSpendingRequest(): SpendingGuardRequest {
+    return {
+      model: effModel,
+      width,
+      height,
+      steps: effectiveSteps(effModel, shownSteps),
+      hasSource: Boolean(source),
+    };
+  }
+
+  function formSpendingRefs(): { characterCount: number; vibeCount: number; unencodedVibes: number } {
+    return {
+      characterCount: sentReferenceCount(
+        enabledRefs.map((r) => r.refType),
+        effModel,
+        Boolean(source?.maskBase64),
+      ),
+      vibeCount: enabledVibes.length,
+      unencodedVibes: enabledVibes.filter((v) => !vibeEncodingFor(v, model)).length,
+    };
+  }
+
+  /** 그림체 복구 요청의 실행 모델 (Medium이면 Medium 모델 id). */
+  function restoreEffModel(req: { model: NaiModelId; effort: NaiEffort }): string {
+    return req.effort === "medium" && req.model === "nai-diffusion-5-full"
+      ? NAI_V5_FULL_MEDIUM
+      : req.model;
+  }
+
+  /** 그림체 복구 1장의 가드 요금·0 보호 요청 정보 (복구는 항상 i2i, 레퍼런스·바이브 없음). */
+  function restoreJobGuard(job: NaiQueueJob): {
+    charge: AnlasCharge;
+    spending: SpendingGuardRequest;
+  } {
+    const req = job.restore as NonNullable<NaiQueueJob["restore"]>;
+    const reqModel = restoreEffModel(req);
+    const spending: SpendingGuardRequest = {
+      model: reqModel,
+      width: req.width,
+      height: req.height,
+      steps: effectiveSteps(reqModel, req.steps),
+      hasSource: true,
+    };
+    const charge = generationCharge(
+      {
+        model: reqModel,
+        width: req.width,
+        height: req.height,
+        steps: spending.steps,
+        strength: req.source.strength,
+        charRefCount: 0,
+        isOpus: subscriptionRef.current?.tier === "opus",
+        batchCount: 1,
+        unencodedVibes: 0,
+        vibeCount: 0,
+        opusUsageExhausted: subscriptionRef.current?.usage
+          ? isOpusUsageDepleted(subscriptionRef.current.usage)
+          : undefined,
+      },
+      subscriptionRef.current !== null,
+    );
+    return { charge, spending };
+  }
+
+  /** 씬 1장의 가드 요금·0 보호 요청 정보 (씬별 해상도·바이브·레퍼런스·원본을 쓴다). */
+  function sceneJobGuard(job: NaiQueueJob): {
+    charge: AnlasCharge;
+    spending: SpendingGuardRequest;
+  } {
+    const sceneReq = job.scene as NonNullable<NaiQueueJob["scene"]>;
+    const hasMask = Boolean(sceneReq.source?.maskBase64);
+    const spending: SpendingGuardRequest = {
+      model: effModel,
+      width: sceneReq.width,
+      height: sceneReq.height,
+      steps: effectiveSteps(effModel, shownSteps),
+      hasSource: Boolean(sceneReq.source),
+    };
+    const charge = generationCharge(
+      {
+        model: effModel,
+        width: sceneReq.width,
+        height: sceneReq.height,
+        steps: spending.steps,
+        strength: effectiveGenerationStrength(
+          Boolean(sceneReq.source),
+          hasMask,
+          sceneReq.source?.strength,
+        ),
+        charRefCount: sentReferenceCount(
+          sceneReq.characterReferences.map((r) => r.referenceType),
+          effModel,
+          hasMask,
+        ),
+        isOpus: subscriptionRef.current?.tier === "opus",
+        batchCount: 1,
+        unencodedVibes: sceneReq.vibes.filter((v) => !v.encodedVibeBase64).length,
+        vibeCount: sceneReq.vibes.length,
+        opusUsageExhausted: subscriptionRef.current?.usage
+          ? isOpusUsageDepleted(subscriptionRef.current.usage)
+          : undefined,
+      },
+      subscriptionRef.current !== null,
+    );
+    return { charge, spending };
+  }
 
   /** 모델 변경 시 nais3와 같은 모델별 기본값을 자동 적용한다 (V5 23/7, V4계 28/5). */
   function handleModelChange(id: NaiModelId) {
@@ -940,6 +1200,41 @@ export default function NaiPopup() {
       throw e;
     }
 
+    // Anlas 보호 — 예약 전에 묶음 전체를 미리 확인한다 (인코딩 전에 막아야 인코딩비도 안 나간다).
+    // 0 보호는 요청 자체가 무료 조건을 벗어나면 막고, upstream 가드는 묶음 요금으로 판정한다.
+    // 바이브 인코딩비는 한 묶음에서 한 번만 센다 (nais3 requestCharge의 encoded 집합과 동일).
+    if (spendingGuard) {
+      const blocker = requestSpendingBlocker(formSpendingRequest(), formSpendingRefs());
+      if (blocker) {
+        setMessage({ text: `Anlas 0 보호: ${blocker}`, kind: "error" });
+        return;
+      }
+    }
+    {
+      const tierKnown = subscriptionRef.current !== null;
+      const charges = jobs.map((_, i) =>
+        generationCharge(
+          {
+            ...estimateInput,
+            batchCount: 1,
+            unencodedVibes: i === 0 ? estimateInput.unencodedVibes : 0,
+          },
+          tierKnown,
+        ),
+      );
+      const blocked = guardBlockForCharges(charges);
+      if (blocked) {
+        setMessage({ text: blocked, kind: "error" });
+        return;
+      }
+    }
+    // 장마다 보내기 직전 다시 확인할 요금·0 보호 정보를 붙인다 (인코딩비는 이미 확인했으니 제외).
+    {
+      const charge = formJobCharge();
+      const spending = formSpendingRequest();
+      jobs = jobs.map((j) => ({ ...j, guardCharge: charge, spendingRequest: spending }));
+    }
+
     // 바이브 인코딩 — 미인코딩 건만 한 번에 (2 Anlas씩). 큐가 돌기 전에 끝내면
     // 장마다 다시 인코딩하지 않는다 (nais3 prepareVibes의 캐시와 같은 효과).
     const fragSrc = fragmentSource(fragments);
@@ -1075,6 +1370,7 @@ export default function NaiPopup() {
       onItemFailed: (item, error) => {
         setMessage({ text: `시드 ${item.seed} 생성 실패: ${error}`, kind: "error" });
       },
+      onGuardHalt: handleQueueGuardHalt,
     });
     queueRef.current = queue;
     const created = queue.enqueue(jobs);
@@ -1136,10 +1432,16 @@ export default function NaiPopup() {
     };
 
     try {
-      await queue.run(generateOne, (stepIx, total, previewDataUrl) => {
-        setProgress({ stepIx, totalSteps: total });
-        if (previewDataUrl) setPreviewPng(previewDataUrl);
-      });
+      // 배치 안에서 이미 보낸 분을 누적해 하루 상한 판정에 넣는다.
+      const batchSpentRef = { current: 0 };
+      await queue.run(
+        generateOne,
+        (stepIx, total, previewDataUrl) => {
+          setProgress({ stepIx, totalSteps: total });
+          if (previewDataUrl) setPreviewPng(previewDataUrl);
+        },
+        makeQueueGuardCheck(batchSpentRef),
+      );
       const done = created.filter((i) => i.state === "done").length;
       const failed = created.filter((i) => i.state === "failed").length;
       const cancelled = created.filter((i) => i.state === "cancelled").length;
@@ -1187,6 +1489,37 @@ export default function NaiPopup() {
       slotLabel: "",
       restore: j.request,
     }));
+
+    // Anlas 보호 — 예약 전에 묶음 전체를 미리 확인한다. 복구는 항상 i2i라
+    // 0 보호가 켜져 있으면 막힌다 (nais3 requestSpendingBlocker와 동일).
+    for (const job of queueJobs) {
+      const { charge, spending } = restoreJobGuard(job);
+      job.guardCharge = charge;
+      job.spendingRequest = spending;
+    }
+    if (spendingGuard) {
+      const first = queueJobs[0];
+      if (first?.spendingRequest) {
+        const blocker = requestSpendingBlocker(first.spendingRequest, {
+          characterCount: 0,
+          vibeCount: 0,
+          unencodedVibes: 0,
+        });
+        if (blocker) {
+          setMessage({ text: `Anlas 0 보호: ${blocker}`, kind: "error" });
+          return null;
+        }
+      }
+    }
+    {
+      const blocked = guardBlockForCharges(
+        queueJobs.map((j) => j.guardCharge as AnlasCharge),
+      );
+      if (blocked) {
+        setMessage({ text: blocked, kind: "error" });
+        return null;
+      }
+    }
 
     setBusy(true);
     setMessage(null);
@@ -1256,6 +1589,7 @@ export default function NaiPopup() {
       onItemFailed: (item, error) => {
         setMessage({ text: `시드 ${item.seed} 그림체 복구 실패: ${error}`, kind: "error" });
       },
+      onGuardHalt: handleQueueGuardHalt,
     });
     queueRef.current = queue;
     const created = queue.enqueue(queueJobs);
@@ -1318,11 +1652,16 @@ export default function NaiPopup() {
       return images[0];
     };
 
+    const batchSpentRef = { current: 0 };
     void queue
-      .run(generateOne, (stepIx, total, previewDataUrl) => {
-        setProgress({ stepIx, totalSteps: total });
-        if (previewDataUrl) setPreviewPng(previewDataUrl);
-      })
+      .run(
+        generateOne,
+        (stepIx, total, previewDataUrl) => {
+          setProgress({ stepIx, totalSteps: total });
+          if (previewDataUrl) setPreviewPng(previewDataUrl);
+        },
+        makeQueueGuardCheck(batchSpentRef),
+      )
       .then(() => {
         const done = created.filter((i) => i.state === "done").length;
         const failed = created.filter((i) => i.state === "failed").length;
@@ -1505,6 +1844,7 @@ export default function NaiPopup() {
       onItemFailed: (item, error) => {
         setMessage({ text: `시드 ${item.seed} 생성 실패: ${error}`, kind: "error" });
       },
+      onGuardHalt: handleQueueGuardHalt,
     });
     queueRef.current = queue;
     const created = queue.enqueue(jobs);
@@ -1566,10 +1906,15 @@ export default function NaiPopup() {
     };
 
     try {
-      await queue.run(generateOne, (stepIx, total, previewDataUrl) => {
-        setProgress({ stepIx, totalSteps: total });
-        if (previewDataUrl) setPreviewPng(previewDataUrl);
-      });
+      const batchSpentRef = { current: 0 };
+      await queue.run(
+        generateOne,
+        (stepIx, total, previewDataUrl) => {
+          setProgress({ stepIx, totalSteps: total });
+          if (previewDataUrl) setPreviewPng(previewDataUrl);
+        },
+        makeQueueGuardCheck(batchSpentRef),
+      );
       const done = created.filter((i) => i.state === "done").length;
       const failed = created.filter((i) => i.state === "failed").length;
       const cancelled = created.filter((i) => i.state === "cancelled").length;
@@ -1656,6 +2001,46 @@ export default function NaiPopup() {
       ...enabledVibes.map((v) => v.id),
       ...casts.filter((c) => usedCastIds.has(c.id)).flatMap((c) => c.vibeIds),
     ]);
+    // Anlas 보호 — 인코딩 전에 미리 확인한다 (인코딩비도 Anlas라, 막히면 인코딩부터 안 한다).
+    if (spendingGuard || anlasGuardEnabled(guard)) {
+      const usedRefItems = charRefs.filter((r) => usedRefs.includes(r.id));
+      const toEncode = vibes.filter(
+        (v) => usedVibeIds.has(v.id) && !vibeEncodingFor(v, model) && v.imageBase64,
+      );
+      if (spendingGuard) {
+        const blocker = requestSpendingBlocker(
+          {
+            model: effModel,
+            width,
+            height,
+            steps: effectiveSteps(effModel, shownSteps),
+            hasSource: Boolean(source),
+          },
+          {
+            characterCount: sentReferenceCount(
+              usedRefItems.map((r) => r.refType),
+              effModel,
+              Boolean(source?.maskBase64),
+            ),
+            vibeCount: usedVibeIds.size,
+            unencodedVibes: toEncode.length,
+          },
+        );
+        if (blocker) {
+          setMessage({ text: `Anlas 0 보호: ${blocker}`, kind: "error" });
+          return null;
+        }
+      }
+      if (toEncode.length > 0) {
+        const blocked = guardBlockForCharges([
+          { cost: toEncode.length * 2, reasons: ["vibeEncoding"] },
+        ]);
+        if (blocked) {
+          setMessage({ text: blocked, kind: "error" });
+          return null;
+        }
+      }
+    }
     try {
       for (const target of vibes.filter(
         (v) => usedVibeIds.has(v.id) && !vibeEncodingFor(v, model) && v.imageBase64,
@@ -1758,6 +2143,21 @@ export default function NaiPopup() {
       return null;
     }
 
+    // Anlas 보호 — 예약을 차감하기 전에 생성 요금 전체를 미리 확인한다.
+    // (인코딩비는 이미 확인했고, 여기서 세는 요금에는 인코딩비가 들어가지 않는다.)
+    for (const job of jobs) {
+      const { charge, spending } = sceneJobGuard(job);
+      job.guardCharge = charge;
+      job.spendingRequest = spending;
+    }
+    {
+      const blocked = guardBlockForCharges(jobs.map((j) => j.guardCharge as AnlasCharge));
+      if (blocked) {
+        setMessage({ text: blocked, kind: "error" });
+        return null;
+      }
+    }
+
     // 예약을 차감한다 (큐에 넣는 순간 — nais3 enqueueReservedScenes와 동일).
     for (const [sceneId, reserves] of planned.remaining) {
       await setSceneReserves(sceneId, reserves);
@@ -1819,6 +2219,32 @@ export default function NaiPopup() {
         source: castSource,
       },
     };
+    // Anlas 보호 — 보내기 전에 미리 확인한다 (미인코딩 바이브 비용 포함).
+    {
+      const { charge, spending } = sceneJobGuard(job);
+      job.guardCharge = charge;
+      job.spendingRequest = spending;
+      if (spendingGuard) {
+        const blocker = requestSpendingBlocker(spending, {
+          characterCount: sentReferenceCount(
+            characterReferences.map((r) => r.referenceType),
+            effModel,
+            Boolean(castSource?.maskBase64),
+          ),
+          vibeCount: castVibes.length,
+          unencodedVibes: castVibes.filter((v) => !v.encodedVibeBase64).length,
+        });
+        if (blocker) {
+          setMessage({ text: `Anlas 0 보호: ${blocker}`, kind: "error" });
+          return;
+        }
+      }
+      const blocked = guardBlockForCharges([charge]);
+      if (blocked) {
+        setMessage({ text: blocked, kind: "error" });
+        return;
+      }
+    }
     await runSceneQueue([job], false, "씬 1장");
   }
 
@@ -2039,6 +2465,83 @@ export default function NaiPopup() {
                     ? "구독 정보를 불러오지 못했다. 웹 브라우저에서는 NovelAI 직접 호출이 막혀 있을 수 있다 (exe에서는 된다)."
                     : "키를 저장하면 구독 정보(Anlas 잔액·Opus 게이지)를 불러온다."}
             </p>
+            {/* Anlas 보호 (nais3 무료 범위 지킴이 + Anlas 0 보호와 동일). 기본 켜짐. */}
+            <div
+              style={{
+                fontSize: 12,
+                border: "1px solid var(--nai-line)",
+                borderRadius: 4,
+                padding: 8,
+                margin: "4px 0 12px",
+              }}
+            >
+              <div style={{ fontWeight: 600, marginBottom: 4 }}>Anlas 보호</div>
+              <label style={{ display: "block", marginTop: 2 }}>
+                <input
+                  type="checkbox"
+                  checked={guard.blockPaid}
+                  onChange={(e) => changeGuard({ blockPaid: e.target.checked })}
+                />{" "}
+                무료가 아니면 생성하지 않기
+              </label>
+              <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "2px 0 4px 22px" }}>
+                Anlas가 드는 요청(생성·바이브 인코딩·업스케일·디렉터 툴)은 보내지 않고 이유를 알려
+                줍니다.
+              </p>
+              <label style={{ display: "block", marginTop: 2 }}>
+                <input
+                  type="checkbox"
+                  checked={spendingGuard}
+                  onChange={(e) => changeSpendingGuard(e.target.checked)}
+                />{" "}
+                Anlas 0 보호
+              </label>
+              <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "2px 0 4px 22px" }}>
+                무료로 확인되지 않는 생성은 보내지 않습니다 (Opus, 1024×1024 이하, 28스텝 이하,
+                i2i·캐릭터 레퍼런스·새 바이브 인코딩 없음). V5 게이지가 바닥나면 남은 예약도 멈춥니다.
+              </p>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 4 }}>
+                <span
+                  style={{
+                    color:
+                      guard.dailyCapEnabled && spentToday !== null && spentToday >= guard.dailyCap
+                        ? "var(--nai-danger-ink)"
+                        : "var(--nai-muted)",
+                  }}
+                >
+                  하루 Anlas 상한: 오늘 {spentToday ?? "-"} / {guard.dailyCap} Anlas
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  step={10}
+                  value={capText}
+                  onChange={(e) => setCapText(e.target.value)}
+                  onBlur={() => {
+                    const next = normalizeDailyAnlasCap(capText);
+                    setCapText(String(next));
+                    if (next !== guard.dailyCap) changeGuard({ dailyCap: next });
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") e.currentTarget.blur();
+                  }}
+                  aria-label="하루 Anlas 상한 값"
+                  style={{ width: 80, padding: 4, textAlign: "right" }}
+                />
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={guard.dailyCapEnabled}
+                    onChange={(e) => changeGuard({ dailyCapEnabled: e.target.checked })}
+                  />{" "}
+                  상한 적용
+                </label>
+              </div>
+              <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "2px 0 0" }}>
+                오늘(자정부터) 쓴 Anlas에 이번 요청을 더해 상한을 넘으면 보내지 않고 남은 예약을
+                멈춥니다.
+              </p>
+            </div>
             <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "4px 0 12px" }}>
               주의: NovelAI는 브라우저 직접 호출(CORS)을 허용하지 않아서, 웹 브라우저에서는 생성이
               막힐 수 있다. 막히면 안내가 뜬다. 저장 폴더:{" "}
@@ -2575,6 +3078,11 @@ export default function NaiPopup() {
                   ? ""
                   : " · 구독 정보를 불러오면 Opus 무료 여부가 반영된다"}
               </p>
+              {guardPaidReasons.length > 0 && (
+                <p style={{ margin: "4px 0", fontSize: 12, color: "var(--nai-danger-ink)" }}>
+                  무료가 아니라 생성하지 않습니다: {formatAnlasPaidReasons(guardPaidReasons)}
+                </p>
+              )}
             </div>
             <button onClick={handleGenerate} disabled={busy} style={{ marginTop: 8 }}>
               {busy ? "생성 중..." : source?.maskBase64 ? "인페인트 생성" : source ? "img2img 생성" : "이미지 생성"}
@@ -2709,6 +3217,7 @@ export default function NaiPopup() {
             isOpus={subscription?.tier === "opus"}
             queueItems={queueItems}
             onEnqueueRestore={handleRestoreEnqueue}
+            checkDirectorGuard={checkDirectorGuard}
           />
           </div>
         )}
