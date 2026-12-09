@@ -4,7 +4,7 @@
 // 키는 브라우저 로컬에만 두고, 내보내기 JSON에는 절대 들어가지 않는다.
 // 생성 파라미터는 nais3-personal과 동일하다 (src/lib/nai.ts 참고).
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   DEFAULT_NAI_MODEL,
   MEDIUM_EFFORT_FIXED,
@@ -26,6 +26,7 @@ import {
   loadStoredNaiKey,
   maskNaiKey,
   randomSeed,
+  removeComments,
   saveCustomNaiSizes,
   saveNaiKey,
   saveSeedLocked,
@@ -39,6 +40,47 @@ import type {
   UcPresetIndex,
 } from "../lib/nai";
 import { NAI_TAGS_MESSAGE } from "../lib/nai";
+import {
+  countNaiTokens,
+  fillSlotsRandom,
+  findMissingSlots,
+  fragmentSource,
+  loadActivePresetId,
+  loadCharacters,
+  loadFragments,
+  loadPromptPresets,
+  loadSlots,
+  loadSplitEnabled,
+  loadUseCoords,
+  maxCharactersForModel,
+  mergePromptParts,
+  normalizePresetParts,
+  partsForApply,
+  pickPresetParams,
+  presetParamsForApply,
+  previewPromptText,
+  processWildcards,
+  promptTokenLimit,
+  resetSequentialCounters,
+  saveActivePresetId,
+  saveCharacters,
+  saveFragments,
+  savePromptPresets,
+  saveSlots,
+  saveSplitEnabled,
+  saveUseCoords,
+  slotLineSource,
+  splitPromptForPreset,
+} from "../lib/naiPrompt";
+import type {
+  NaiCharacterPrompt,
+  NaiFragment,
+  NaiPromptPreset,
+  NaiSlot,
+  PromptParts,
+} from "../lib/naiPrompt";
+import { PromptPresetBar, SplitPromptFields, SyntaxHelp, TokenBadge } from "./NaiPromptBar";
+import { CharacterOverlay, FragmentOverlay, SlotDialog } from "./NaiPromptOverlays";
 import type { KeyStorageMode } from "../lib/aiProviders";
 import { loadSettings } from "../lib/settings";
 import { isTauri, saveImageBlob, saveMethodLabel } from "../lib/naiSave";
@@ -67,6 +109,27 @@ export default function NaiPopup() {
   const [lastEditedDimension, setLastEditedDimension] = useState<ResolutionDimension>("height");
   const [prompt, setPrompt] = useState("");
   const [negativePrompt, setNegativePrompt] = useState("");
+  // 프롬프트 3분할 (고정/가변/상세) — 켜져 있으면 prompt는 조각들의 병합본이다.
+  const [promptParts, setPromptParts] = useState<PromptParts>({ base: "", additional: "", detail: "" });
+  const [splitEnabled, setSplitEnabled] = useState(() => loadSplitEnabled());
+  const [posCollapsed, setPosCollapsed] = useState(false);
+  const [negCollapsed, setNegCollapsed] = useState(false);
+  // 토큰 수 (debounce로 갱신, null이면 표시 안 함).
+  const [posTokens, setPosTokens] = useState<number | null>(null);
+  const [negTokens, setNegTokens] = useState<number | null>(null);
+  // 프롬프트 프리셋 (활성 프리셋은 편집 내용을 자동 저장한다).
+  const [presets, setPresets] = useState<NaiPromptPreset[]>(() => loadPromptPresets());
+  const [activePresetId, setActivePresetId] = useState<string | null>(() => loadActivePresetId());
+  // 캐릭터 프롬프트·조각·슬롯 (localStorage 저장).
+  const [characters, setCharacters] = useState<NaiCharacterPrompt[]>(() => loadCharacters());
+  const [useCoords, setUseCoords] = useState(() => loadUseCoords());
+  const [fragments, setFragments] = useState<NaiFragment[]>(() => loadFragments());
+  const [slots, setSlots] = useState<NaiSlot[]>(() => loadSlots());
+  const [charOpen, setCharOpen] = useState(false);
+  const [fragOpen, setFragOpen] = useState(false);
+  const [slotOpen, setSlotOpen] = useState(false);
+  const promptRef = useRef<HTMLTextAreaElement>(null);
+  const additionalRef = useRef<HTMLTextAreaElement>(null);
   const [steps, setSteps] = useState(28);
   const [scale, setScale] = useState(5);
   const [seed, setSeed] = useState(-1);
@@ -97,6 +160,113 @@ export default function NaiPopup() {
     setKeySaved(!!stored);
   }, []);
 
+  const effectivePrompt = splitEnabled ? mergePromptParts(promptParts) : prompt;
+  const tokenLimit = promptTokenLimit(model);
+
+  // 토큰 수 (nais3와 같은 전처리 + 디바운스 250ms). 비어 있으면 표시 안 함.
+  useEffect(() => {
+    if (!effectivePrompt.trim() && !negativePrompt.trim()) {
+      const timer = setTimeout(() => {
+        setPosTokens(null);
+        setNegTokens(null);
+      });
+      return () => clearTimeout(timer);
+    }
+    const fragSrc = fragmentSource(fragments);
+    const slotSrc = slotLineSource(slots);
+    const timer = setTimeout(() => {
+      setPosTokens(
+        effectivePrompt.trim()
+          ? countNaiTokens(previewPromptText(effectivePrompt, fragSrc, slotSrc), model)
+          : null,
+      );
+      setNegTokens(
+        negativePrompt.trim()
+          ? countNaiTokens(previewPromptText(negativePrompt, fragSrc, slotSrc), model)
+          : null,
+      );
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [effectivePrompt, negativePrompt, model, fragments, slots]);
+
+  // 활성 프리셋에 편집 자동 저장 (디바운스 500ms) — 프롬프트 + 파라미터 + 3분할 조각.
+  const presetSyncTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => {
+    if (activePresetId == null) return;
+    clearTimeout(presetSyncTimer.current);
+    presetSyncTimer.current = setTimeout(() => {
+      setPresets((current) => {
+        const p = current.find((x) => x.id === activePresetId);
+        if (!p) return current;
+        const params = pickPresetParams({
+          model,
+          width,
+          height,
+          steps,
+          scale,
+          cfgRescale,
+          sampler,
+          noiseSchedule,
+          variety,
+          qualityToggle,
+          ucPreset,
+          transparentBackground,
+          effort,
+        });
+        const promptPartsToSave = splitEnabled
+          ? normalizePresetParts(promptParts)
+          : undefined;
+        const changed =
+          p.prompt !== prompt ||
+          p.negativePrompt !== negativePrompt ||
+          JSON.stringify(p.params) !== JSON.stringify(params) ||
+          (promptPartsToSave !== undefined &&
+            JSON.stringify(normalizePresetParts(p.promptParts)) !==
+              JSON.stringify(promptPartsToSave));
+        if (!changed) return current;
+        const next = current.map((x) =>
+          x.id === activePresetId
+            ? {
+                ...x,
+                prompt,
+                negativePrompt,
+                params,
+                ...(promptPartsToSave !== undefined ? { promptParts: promptPartsToSave } : {}),
+              }
+            : x,
+        );
+        savePromptPresets(next);
+        return next;
+      });
+    }, 500);
+    return () => clearTimeout(presetSyncTimer.current);
+  }, [
+    prompt,
+    negativePrompt,
+    promptParts,
+    splitEnabled,
+    activePresetId,
+    model,
+    width,
+    height,
+    steps,
+    scale,
+    cfgRescale,
+    sampler,
+    noiseSchedule,
+    variety,
+    qualityToggle,
+    ucPreset,
+    transparentBackground,
+    effort,
+  ]);
+
+  // 조각·슬롯·캐릭터·위치 지정을 localStorage에 저장한다.
+  useEffect(() => saveFragments(fragments), [fragments]);
+  useEffect(() => saveSlots(slots), [slots]);
+  useEffect(() => saveCharacters(characters), [characters]);
+  useEffect(() => saveUseCoords(useCoords), [useCoords]);
+
   const isV5 = isV5Model(model);
   // Medium effort는 steps·sampler·UC 프리셋을 고정하고 CFG Rescale이 없다.
   // 사용자의 High 값은 state에 그대로 두고 화면에만 고정값을 보여 준다 (nais3와 동일).
@@ -118,6 +288,149 @@ export default function NaiPopup() {
   }
 
   /** 시드 잠금: 잠그는 순간 시드가 랜덤(-1)이면 확정 시드로 바꾼다 (nais3와 동일). */
+  /** 3분할 조각을 고치면 병합본(prompt)도 함께 갱신한다. */
+  function patchPromptParts(patch: Partial<PromptParts>) {
+    const next = { ...promptParts, ...patch };
+    setPromptParts(next);
+    setPrompt(mergePromptParts(next));
+  }
+
+  /** 3분할 켜기/끄기. 켤 때는 저장된 조각이 지금 prompt와 일치하면 쓰고, 아니면 base로 재시드한다. */
+  function handleSplitToggle(enabled: boolean) {
+    setSplitEnabled(enabled);
+    saveSplitEnabled(enabled);
+    if (enabled) {
+      const parts =
+        mergePromptParts(promptParts) === prompt ? promptParts : splitPromptForPreset(prompt);
+      setPromptParts(parts);
+      setPrompt(mergePromptParts(parts));
+    }
+  }
+
+  /** 프리셋 적용 — 프롬프트·네거티브·파라미터·3분할 조각을 함께 복원한다. */
+  function applyPreset(p: NaiPromptPreset) {
+    setActivePresetId(p.id);
+    saveActivePresetId(p.id);
+    const params = presetParamsForApply(p.params, model);
+    const targetModel = params.model ?? model;
+    const d = generationDefaultsForModel(targetModel);
+    setModel(targetModel);
+    setWidth(params.width ?? 832);
+    setHeight(params.height ?? 1216);
+    setSteps(params.steps ?? d.steps);
+    setScale(params.scale ?? d.cfgScale);
+    setCfgRescale(params.cfgRescale ?? 0);
+    setSampler(params.sampler ?? d.sampler);
+    setNoiseSchedule(params.noiseSchedule ?? d.noiseSchedule);
+    setVariety(params.variety ?? d.variety);
+    setQualityToggle(params.qualityToggle ?? true);
+    setUcPreset((params.ucPreset ?? 0) as UcPresetIndex);
+    setTransparentBackground(params.transparentBackground ?? false);
+    setEffort((params.effort as NaiEffort) ?? "high");
+    setPrompt(p.prompt);
+    setNegativePrompt(p.negativePrompt);
+    setPromptParts(partsForApply(p));
+  }
+
+  function createPreset(name: string) {
+    const id = `preset-${Date.now()}`;
+    const params = pickPresetParams({
+      model,
+      width,
+      height,
+      steps,
+      scale,
+      cfgRescale,
+      sampler,
+      noiseSchedule,
+      variety,
+      qualityToggle,
+      ucPreset,
+      transparentBackground,
+      effort,
+    });
+    const item: NaiPromptPreset = {
+      id,
+      name,
+      prompt: "",
+      negativePrompt: "",
+      params,
+      promptParts: splitEnabled ? normalizePresetParts(promptParts) : null,
+    };
+    const next = [...presets, item];
+    setPresets(next);
+    savePromptPresets(next);
+    setActivePresetId(id);
+    saveActivePresetId(id);
+    // 빈 칸으로 시작 — 이후 편집이 이 프리셋에 자동 저장 (nais3와 동일)
+    setPrompt("");
+    setNegativePrompt("");
+    setPromptParts(splitPromptForPreset(""));
+  }
+
+  function updatePresets(next: NaiPromptPreset[]) {
+    setPresets(next);
+    savePromptPresets(next);
+  }
+
+  function duplicatePreset(id: string) {
+    const p = presets.find((x) => x.id === id);
+    if (!p) return;
+    const copy: NaiPromptPreset = { ...p, id: `preset-${Date.now()}`, name: `${p.name} 복사` };
+    updatePresets([...presets, copy]);
+    applyPreset(copy);
+  }
+
+  function movePreset(id: string, dir: -1 | 1) {
+    const idx = presets.findIndex((x) => x.id === id);
+    const target = idx + dir;
+    if (idx < 0 || target < 0 || target >= presets.length) return;
+    const next = [...presets];
+    [next[idx], next[target]] = [next[target], next[idx]];
+    updatePresets(next);
+  }
+
+  /** 조각/슬롯 삽입 — 커서 위치에 넣는다 (3분할이면 가변 칸, 아니면 프롬프트 칸). */
+  function insertIntoPrompt(text: string) {
+    if (splitEnabled) {
+      const ta = additionalRef.current;
+      if (ta) {
+        const start = ta.selectionStart ?? ta.value.length;
+        const end = ta.selectionEnd ?? ta.value.length;
+        const value = ta.value;
+        const next = `${value.slice(0, start)}${start > 0 && !value.slice(0, start).endsWith(", ") && !value.slice(0, start).endsWith("\n") ? ", " : ""}${text}${value.slice(end)}`;
+        patchPromptParts({ additional: next });
+        requestAnimationFrame(() => {
+          ta.focus();
+          ta.setSelectionRange(start + text.length + 2, start + text.length + 2);
+        });
+        return;
+      }
+      patchPromptParts({
+        additional: promptParts.additional ? `${promptParts.additional}, ${text}` : text,
+      });
+      return;
+    }
+    const ta = promptRef.current;
+    if (ta) {
+      const start = ta.selectionStart ?? ta.value.length;
+      const end = ta.selectionEnd ?? ta.value.length;
+      const value = ta.value;
+      const sep =
+        start > 0 && !value.slice(0, start).endsWith(", ") && !value.slice(0, start).endsWith("\n")
+          ? ", "
+          : "";
+      const next = `${value.slice(0, start)}${sep}${text}${value.slice(end)}`;
+      setPrompt(next);
+      requestAnimationFrame(() => {
+        ta.focus();
+        ta.setSelectionRange(start + sep.length + text.length, start + sep.length + text.length);
+      });
+      return;
+    }
+    setPrompt((prev) => (prev ? `${prev}, ${text}` : text));
+  }
+
   function handleSeedLockToggle() {
     const next = !seedLocked;
     if (next && seed < 0) setSeed(randomSeed());
@@ -191,8 +504,24 @@ export default function NaiPopup() {
   }
 
   async function handleGenerate() {
-    if (!prompt.trim()) {
+    const basePrompt = splitEnabled ? mergePromptParts(promptParts) : prompt;
+    if (!basePrompt.trim()) {
       setMessage({ text: "프롬프트를 입력해 주세요.", kind: "error" });
+      return;
+    }
+    // 슬롯: 값이 없는 슬롯이 있으면 중단 (nais3 assertNoMissingSlots와 동일).
+    const slotSrc = slotLineSource(slots);
+    const allTexts = [
+      basePrompt,
+      negativePrompt,
+      ...characters.flatMap((c) => [c.prompt, c.negativePrompt]),
+    ];
+    const missing = [...new Set(allTexts.flatMap((t) => findMissingSlots(t, slotSrc)))];
+    if (missing.length > 0) {
+      setMessage({
+        text: `슬롯 ${missing.map((n) => `"${n}"`).join(", ")}에 체크된 항목이 없습니다. 슬롯 목록에서 만들거나 항목을 체크하세요.`,
+        kind: "error",
+      });
       return;
     }
     setBusy(true);
@@ -201,11 +530,24 @@ export default function NaiPopup() {
     try {
       // 호출 직전 키를 확정한다 ("매번 입력" 방식도 이 호출에서는 쓴다).
       saveNaiKey(apiKey, keyMode);
+      // 프롬프트 처리 순서 (nais3와 동일): 슬롯 채우기 → 주석 제거 → 와일드카드.
+      resetSequentialCounters();
+      const fragSrc = fragmentSource(fragments);
+      const processText = (text: string) =>
+        processWildcards(removeComments(fillSlotsRandom(text, slotSrc)), fragSrc);
+      const finalPrompt = processText(basePrompt);
+      const finalNegative = processText(negativePrompt);
+      const finalChars = characters.map((c) => ({
+        prompt: processText(c.prompt),
+        negativePrompt: processText(c.negativePrompt),
+        enabled: c.enabled,
+        center: c.center,
+      }));
       const images = await generateNaiImage({
         apiKey: getActiveNaiKey(),
         model,
-        prompt,
-        negativePrompt,
+        prompt: finalPrompt,
+        negativePrompt: finalNegative,
         width,
         height,
         steps,
@@ -220,6 +562,8 @@ export default function NaiPopup() {
         variety,
         transparentBackground,
         effort,
+        characterPrompts: finalChars,
+        useCoords,
       });
       setResults(images);
       setMessage({ text: `${images.length}장을 만들었다.`, kind: "ok" });
@@ -288,7 +632,7 @@ export default function NaiPopup() {
 
   /** 만든 이미지의 프롬프트 태그를 캔버스의 이미지 노드로 보낸다 (images[]는 빈 배열 유지). */
   async function handleSendTags(r: NaiGeneratedImage) {
-    const tags = promptToTags(prompt);
+    const tags = promptToTags(effectivePrompt);
     if (tags.length === 0) {
       setMessage({ text: "보낼 태그가 없다. 프롬프트에 쉼표로 태그를 적어 주세요.", kind: "error" });
       return;
@@ -585,26 +929,132 @@ export default function NaiPopup() {
                 ))}
               </div>
             )}
-            <label style={{ display: "block", fontSize: 12, marginBottom: 4 }}>
-              프롬프트 (태그는 쉼표로 구분)
-              <textarea
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-                rows={4}
-                placeholder="예: 1girl, long hair, standing in a forest"
-                style={{ display: "block", width: "100%", boxSizing: "border-box", marginTop: 2, padding: 4 }}
-              />
-            </label>
-            <label style={{ display: "block", fontSize: 12, marginBottom: 4 }}>
-              네거티브 프롬프트
-              <textarea
-                value={negativePrompt}
-                onChange={(e) => setNegativePrompt(e.target.value)}
-                rows={2}
-                placeholder="예: lowres, bad anatomy, blurry"
-                style={{ display: "block", width: "100%", boxSizing: "border-box", marginTop: 2, padding: 4 }}
-              />
-            </label>
+            {/* 프롬프트 프리셋 — 포지티브 프롬프트 위 (nais3와 동일) */}
+            <PromptPresetBar
+              presets={presets}
+              activeId={activePresetId}
+              onApply={applyPreset}
+              onCreate={createPreset}
+              onRename={(id, name) =>
+                updatePresets(presets.map((p) => (p.id === id ? { ...p, name } : p)))
+              }
+              onDuplicate={duplicatePreset}
+              onDelete={(id) => {
+                const next = presets.filter((p) => p.id !== id);
+                updatePresets(next);
+                if (activePresetId === id) {
+                  setActivePresetId(null);
+                  saveActivePresetId(null);
+                }
+              }}
+              onMove={movePreset}
+            />
+            <div style={{ marginBottom: 4 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+                <button
+                  onClick={() => setPosCollapsed((v) => !v)}
+                  title={posCollapsed ? "펼치기" : "접기"}
+                  style={{ border: "none", background: "none", cursor: "pointer", fontSize: 12, padding: "0 2px" }}
+                >
+                  {posCollapsed ? "▸" : "▾"}
+                </button>
+                <span style={{ fontWeight: 600 }}>프롬프트 (태그는 쉼표로 구분)</span>
+                <TokenBadge tokens={posTokens} limit={tokenLimit} />
+                <SyntaxHelp />
+                <span style={{ flex: 1 }} />
+                <label style={{ display: "flex", alignItems: "center", gap: 2, fontSize: 12 }}>
+                  <input
+                    type="checkbox"
+                    checked={splitEnabled}
+                    onChange={(e) => handleSplitToggle(e.target.checked)}
+                  />
+                  3분할
+                </label>
+                <button
+                  title="순차 카운터 처음부터 (<*이름>을 첫 줄부터 쓴다)"
+                  onClick={() => {
+                    resetSequentialCounters();
+                    setMessage({ text: "순차 카운터를 처음부터로 돌렸다.", kind: "ok" });
+                  }}
+                  style={{ padding: "2px 6px", fontSize: 12 }}
+                >
+                  ↺
+                </button>
+              </div>
+              {!posCollapsed &&
+                (splitEnabled ? (
+                  <SplitPromptFields
+                    parts={promptParts}
+                    onChange={patchPromptParts}
+                    additionalRef={additionalRef}
+                  />
+                ) : (
+                  <textarea
+                    ref={promptRef}
+                    value={prompt}
+                    onChange={(e) => setPrompt(e.target.value)}
+                    rows={4}
+                    placeholder="예: 1girl, long hair, standing in a forest"
+                    style={{ display: "block", width: "100%", boxSizing: "border-box", marginTop: 2, padding: 4 }}
+                  />
+                ))}
+            </div>
+            {/* 도구 행: 캐릭터 / 조각 / 슬롯 (바이브·레퍼런스는 3단계에서) */}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 6, marginBottom: 4 }}>
+              <button
+                onClick={() => setCharOpen(true)}
+                style={{ padding: "6px 4px", fontSize: 12, cursor: "pointer" }}
+              >
+                캐릭터
+                {characters.filter((c) => c.enabled && c.prompt.trim()).length > 0 &&
+                  ` (${characters.filter((c) => c.enabled && c.prompt.trim()).length})`}
+              </button>
+              <button
+                onClick={() => setFragOpen(true)}
+                style={{ padding: "6px 4px", fontSize: 12, cursor: "pointer" }}
+              >
+                조각{fragments.length > 0 && ` (${fragments.length})`}
+              </button>
+              <button
+                onClick={() => setSlotOpen(true)}
+                style={{ padding: "6px 4px", fontSize: 12, cursor: "pointer" }}
+              >
+                슬롯{slots.length > 0 && ` (${slots.length})`}
+              </button>
+              <button disabled title="바이브는 3단계에서" style={{ padding: "6px 4px", fontSize: 12, opacity: 0.5 }}>
+                바이브
+              </button>
+              <button disabled title="레퍼런스는 3단계에서" style={{ padding: "6px 4px", fontSize: 12, opacity: 0.5 }}>
+                레퍼런스
+              </button>
+            </div>
+            <div style={{ marginBottom: 4 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+                <button
+                  onClick={() => setNegCollapsed((v) => !v)}
+                  title={negCollapsed ? "펼치기" : "접기"}
+                  style={{ border: "none", background: "none", cursor: "pointer", fontSize: 12, padding: "0 2px" }}
+                >
+                  {negCollapsed ? "▸" : "▾"}
+                </button>
+                <span style={{ fontWeight: 600 }}>네거티브 프롬프트</span>
+                {!medium && <TokenBadge tokens={negTokens} limit={tokenLimit} />}
+                {medium && (
+                  <span style={{ fontSize: 11, color: "#888" }}>
+                    Medium effort에서는 사용자 네거티브를 보내지 않는다
+                  </span>
+                )}
+              </div>
+              {!negCollapsed && (
+                <textarea
+                  value={negativePrompt}
+                  onChange={(e) => setNegativePrompt(e.target.value)}
+                  rows={2}
+                  placeholder="예: lowres, bad anatomy, blurry"
+                  style={{ display: "block", width: "100%", boxSizing: "border-box", marginTop: 2, padding: 4 }}
+                />
+              )}
+            </div>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", fontSize: 12 }}>
               <label>
                 스텝
@@ -814,6 +1264,36 @@ export default function NaiPopup() {
 
         {tab === "convert" && <FormatConverter image={currentImage} saveFolder={saveFolder} />}
       </div>
+
+      <CharacterOverlay
+        open={charOpen}
+        onClose={() => setCharOpen(false)}
+        characters={characters}
+        onChange={setCharacters}
+        useCoords={useCoords}
+        onUseCoordsChange={setUseCoords}
+        maxCharacters={maxCharactersForModel(model)}
+      />
+      <FragmentOverlay
+        open={fragOpen}
+        onClose={() => setFragOpen(false)}
+        fragments={fragments}
+        onChange={setFragments}
+        onInsert={(text) => {
+          insertIntoPrompt(text);
+          setFragOpen(false);
+        }}
+      />
+      <SlotDialog
+        open={slotOpen}
+        onClose={() => setSlotOpen(false)}
+        slots={slots}
+        onChange={setSlots}
+        onInsert={(text) => {
+          insertIntoPrompt(text);
+          setSlotOpen(false);
+        }}
+      />
     </div>
   );
 }
