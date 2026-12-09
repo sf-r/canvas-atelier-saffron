@@ -31,11 +31,11 @@ export function TokenBadge({ tokens, limit }: { tokens: number | null; limit: nu
       style={{
         fontSize: 11,
         fontFamily: "monospace",
-        color: over ? "#a00" : "#666",
-        border: `1px solid ${over ? "#e88" : "#bbb"}`,
+        color: over ? "var(--nai-danger-ink)" : "var(--nai-muted)",
+        border: `1px solid ${over ? "var(--nai-danger-ink)" : "var(--nai-line)"}`,
         borderRadius: 4,
         padding: "1px 5px",
-        background: over ? "#fdecea" : "#fff",
+        background: over ? "var(--nai-err-bg)" : "var(--nai-surface)",
         whiteSpace: "nowrap",
       }}
     >
@@ -68,7 +68,7 @@ export function SyntaxHelp() {
           background: "none",
           cursor: "pointer",
           fontSize: 13,
-          color: "#666",
+          color: "var(--nai-muted)",
           padding: "0 2px",
         }}
       >
@@ -82,7 +82,7 @@ export function SyntaxHelp() {
             top: 22,
             zIndex: 50,
             width: 280,
-            background: "#fff",
+            background: "var(--nai-surface)",
             border: "1px solid #bbb",
             borderRadius: 6,
             padding: 10,
@@ -103,16 +103,16 @@ export function SyntaxHelp() {
             <span key={r.syntax} style={{ display: "block", marginTop: 8 }}>
               <code
                 style={{
-                  background: "#f0f0f0",
+                  background: "var(--nai-surface)",
                   borderRadius: 4,
                   padding: "1px 6px",
                   fontSize: 11,
-                  color: "#a33",
+                  color: "var(--nai-danger-ink)",
                 }}
               >
                 {r.syntax}
               </code>
-              <span style={{ display: "block", fontSize: 11, color: "#666", marginTop: 2 }}>
+              <span style={{ display: "block", fontSize: 11, color: "var(--nai-muted)", marginTop: 2 }}>
                 {r.desc}
               </span>
             </span>
@@ -164,7 +164,7 @@ export function PromptPresetBar({
           padding: "6px 10px",
           borderRadius: 4,
           border: "1px solid #bbb",
-          background: "#f7f7f7",
+          background: "var(--nai-surface)",
           cursor: "pointer",
           fontSize: 13,
           textAlign: "left",
@@ -183,7 +183,7 @@ export function PromptPresetBar({
             right: 0,
             top: 34,
             zIndex: 50,
-            background: "#fff",
+            background: "var(--nai-surface)",
             border: "1px solid #bbb",
             borderRadius: 6,
             padding: 4,
@@ -193,7 +193,7 @@ export function PromptPresetBar({
           }}
         >
           {presets.length === 0 && (
-            <span style={{ display: "block", padding: "10px 8px", fontSize: 12, color: "#888", textAlign: "center" }}>
+            <span style={{ display: "block", padding: "10px 8px", fontSize: 12, color: "var(--nai-faint)", textAlign: "center" }}>
               저장된 프리셋이 없다
             </span>
           )}
@@ -205,7 +205,7 @@ export function PromptPresetBar({
                 alignItems: "center",
                 gap: 2,
                 borderRadius: 4,
-                background: p.id === activeId ? "#eee" : undefined,
+                background: p.id === activeId ? "var(--nai-surface-2)" : undefined,
               }}
             >
               <button
@@ -234,7 +234,7 @@ export function PromptPresetBar({
                 title="위로"
                 disabled={i === 0}
                 onClick={() => onMove(p.id, -1)}
-                style={{ border: "none", background: "none", cursor: "pointer", color: "#888", padding: "2px 4px" }}
+                style={{ border: "none", background: "none", cursor: "pointer", color: "var(--nai-faint)", padding: "2px 4px" }}
               >
                 ↑
               </button>
@@ -242,7 +242,7 @@ export function PromptPresetBar({
                 title="아래로"
                 disabled={i === presets.length - 1}
                 onClick={() => onMove(p.id, 1)}
-                style={{ border: "none", background: "none", cursor: "pointer", color: "#888", padding: "2px 4px" }}
+                style={{ border: "none", background: "none", cursor: "pointer", color: "var(--nai-faint)", padding: "2px 4px" }}
               >
                 ↓
               </button>
@@ -252,14 +252,14 @@ export function PromptPresetBar({
                   const name = window.prompt("프리셋 이름", p.name);
                   if (name?.trim()) onRename(p.id, name.trim());
                 }}
-                style={{ border: "none", background: "none", cursor: "pointer", color: "#888", padding: "2px 4px" }}
+                style={{ border: "none", background: "none", cursor: "pointer", color: "var(--nai-faint)", padding: "2px 4px" }}
               >
                 ✎
               </button>
               <button
                 title="복제"
                 onClick={() => onDuplicate(p.id)}
-                style={{ border: "none", background: "none", cursor: "pointer", color: "#888", padding: "2px 4px" }}
+                style={{ border: "none", background: "none", cursor: "pointer", color: "var(--nai-faint)", padding: "2px 4px" }}
               >
                 ⧉
               </button>
@@ -268,13 +268,13 @@ export function PromptPresetBar({
                 onClick={() => {
                   if (window.confirm(`"${p.name}" 프리셋을 삭제할까?`)) onDelete(p.id);
                 }}
-                style={{ border: "none", background: "none", cursor: "pointer", color: "#a00", padding: "2px 4px" }}
+                style={{ border: "none", background: "none", cursor: "pointer", color: "var(--nai-danger-ink)", padding: "2px 4px" }}
               >
                 ×
               </button>
             </span>
           ))}
-          <span style={{ display: "block", height: 1, background: "#ddd", margin: "4px 0" }} />
+          <span style={{ display: "block", height: 1, background: "var(--nai-line)", margin: "4px 0" }} />
           <button
             onClick={() => {
               const name = window.prompt("새 프리셋 이름", "새 프리셋");
@@ -291,7 +291,7 @@ export function PromptPresetBar({
               cursor: "pointer",
               padding: "6px 8px",
               fontSize: 13,
-              color: "#2a662a",
+              color: "var(--nai-ok-ink)",
             }}
           >
             + 새 프리셋
@@ -391,7 +391,7 @@ export function SplitPromptFields({
                   justifyContent: "center",
                 }}
               >
-                <span style={{ width: 32, height: 3, borderRadius: 2, background: "#ccc" }} />
+                <span style={{ width: 32, height: 3, borderRadius: 2, background: "var(--nai-line)" }} />
               </div>
             )}
             <div style={{ display: "flex", alignItems: "center", gap: 4, margin: "2px 0" }}>

@@ -358,7 +358,7 @@ export function MosaicEditorPage({
                   ? "검출 중…"
                   : "자동 검열 실행"}
             </button>
-            {censorResult && <span style={{ fontSize: 11, color: "#666" }}>{censorResult}</span>}
+            {censorResult && <span style={{ fontSize: 11, color: "var(--nai-muted)" }}>{censorResult}</span>}
           </div>
         </ToolPageSection>
       )}

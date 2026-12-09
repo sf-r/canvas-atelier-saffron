@@ -287,7 +287,7 @@ export function PixelateEditorPage({
             gap: 2,
             borderRadius: 8,
             border: "1px solid #ddd",
-            background: "#fafafa",
+            background: "var(--nai-paper)",
             padding: 2,
           }}
         >
@@ -301,8 +301,8 @@ export function PixelateEditorPage({
                 height: 28,
                 borderRadius: 6,
                 border: "none",
-                background: colors === step ? "#e8f0fe" : "transparent",
-                color: colors === step ? "#1a56db" : "#666",
+                background: colors === step ? "var(--nai-accent-soft)" : "transparent",
+                color: colors === step ? "var(--nai-accent-ink)" : "var(--nai-muted)",
                 fontFamily: "monospace",
                 fontSize: 12,
                 fontWeight: colors === step ? 600 : 400,
@@ -328,7 +328,7 @@ export function PixelateEditorPage({
             gap: 2,
             borderRadius: 8,
             border: "1px solid #ddd",
-            background: "#fafafa",
+            background: "var(--nai-paper)",
             padding: 2,
           }}
         >
@@ -345,8 +345,8 @@ export function PixelateEditorPage({
                 gap: 6,
                 borderRadius: 6,
                 border: "none",
-                background: toneChoice === choice ? "#e8f0fe" : "transparent",
-                color: toneChoice === choice ? "#1a56db" : "#666",
+                background: toneChoice === choice ? "var(--nai-accent-soft)" : "transparent",
+                color: toneChoice === choice ? "var(--nai-accent-ink)" : "var(--nai-muted)",
                 padding: "8px 4px 6px",
                 fontSize: 12.5,
                 fontWeight: toneChoice === choice ? 600 : 400,
@@ -385,7 +385,7 @@ export function PixelateEditorPage({
             <span style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               톤 색
             </span>
-            <span style={{ fontFamily: "monospace", fontSize: 10.5, color: "#666" }}>{toneColor}</span>
+            <span style={{ fontFamily: "monospace", fontSize: 10.5, color: "var(--nai-muted)" }}>{toneColor}</span>
             <input
               type="color"
               value={toneColor}

@@ -44,7 +44,7 @@ function ModalShell({
           maxWidth: "92vw",
           maxHeight: "84vh",
           overflowY: "auto",
-          background: "#fff",
+          background: "var(--nai-surface)",
           borderRadius: 8,
           padding: 16,
           fontSize: 13,
@@ -95,7 +95,7 @@ export function CharacterOverlay({
 
   return (
     <ModalShell title="캐릭터 프롬프트" onClose={onClose}>
-      <p style={{ fontSize: 12, color: "#666", margin: "0 0 8px" }}>
+      <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "0 0 8px" }}>
         캐릭터마다 프롬프트를 따로 적는다. 켜져 있고 내용이 있는 캐릭터만 전송된다
         (최대 {maxCharacters}명). 위치 지정은 프롬프트가 있는 캐릭터가 2명 이상일 때만
         적용된다.
@@ -109,7 +109,7 @@ export function CharacterOverlay({
         />
         위치 지정 (5×5 그리드)
         {!canPosition && (
-          <span style={{ color: "#888" }}>
+          <span style={{ color: "var(--nai-faint)" }}>
             — 프롬프트가 있는 캐릭터 {promptedCount}명 (2명 이상 필요)
           </span>
         )}
@@ -153,7 +153,7 @@ export function CharacterOverlay({
                   if (window.confirm(`"${c.name}" 캐릭터를 삭제할까?`))
                     onChange(characters.filter((x) => x.id !== c.id));
                 }}
-                style={{ color: "#a00" }}
+                style={{ color: "var(--nai-danger-ink)" }}
               >
                 ×
               </button>
@@ -195,7 +195,7 @@ export function CharacterOverlay({
                               height: 24,
                               borderRadius: 4,
                               border: "1px solid #bbb",
-                              background: c.center.x === x && c.center.y === y ? "#333" : "#fff",
+                              background: c.center.x === x && c.center.y === y ? "var(--nai-ink)" : "var(--nai-surface)",
                               cursor: "pointer",
                               padding: 0,
                             }}
@@ -203,7 +203,7 @@ export function CharacterOverlay({
                         )),
                       )}
                     </div>
-                    <p style={{ fontSize: 11, color: "#666", margin: "4px 0 0" }}>
+                    <p style={{ fontSize: 11, color: "var(--nai-muted)", margin: "4px 0 0" }}>
                       현재 위치: ({c.center.x}, {c.center.y})
                     </p>
                   </div>
@@ -225,7 +225,7 @@ export function CharacterOverlay({
         + 캐릭터 추가
       </button>
       {characters.length >= maxCharacters && (
-        <span style={{ fontSize: 12, color: "#888", marginLeft: 8 }}>
+        <span style={{ fontSize: 12, color: "var(--nai-faint)", marginLeft: 8 }}>
           최대 {maxCharacters}명이다
         </span>
       )}
@@ -266,7 +266,7 @@ export function FragmentOverlay({
 
   return (
     <ModalShell title="조각 (Fragments)" onClose={onClose}>
-      <p style={{ fontSize: 12, color: "#666", margin: "0 0 8px" }}>
+      <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "0 0 8px" }}>
         조각은 이름으로 불러 쓰는 여러 줄짜리 프롬프트 뭉치다.{" "}
         <code>&lt;이름&gt;</code>은 생성마다 한 줄을 랜덤으로 쓰고,{" "}
         <code>&lt;*이름&gt;</code>은 다음 줄을 차례로 쓴다.
@@ -301,7 +301,7 @@ export function FragmentOverlay({
               >
                 {f.name}
               </button>
-              <span style={{ fontSize: 11, color: lines > 1 ? "#2a662a" : "#888" }}>
+              <span style={{ fontSize: 11, color: lines > 1 ? "var(--nai-ok-ink)" : "var(--nai-faint)" }}>
                 {lines}줄
               </span>
               <button title="프롬프트에 <이름> 삽입" onClick={() => onInsert(`<${f.name}>`)}>
@@ -329,7 +329,7 @@ export function FragmentOverlay({
                   if (window.confirm(`"${f.name}" 조각을 삭제할까?`))
                     onChange(fragments.filter((x) => x.id !== f.id));
                 }}
-                style={{ color: "#a00" }}
+                style={{ color: "var(--nai-danger-ink)" }}
               >
                 ×
               </button>
@@ -363,7 +363,7 @@ export function FragmentOverlay({
         );
       })}
       {shown.length === 0 && (
-        <p style={{ fontSize: 12, color: "#888", textAlign: "center" }}>조각이 없다</p>
+        <p style={{ fontSize: 12, color: "var(--nai-faint)", textAlign: "center" }}>조각이 없다</p>
       )}
       <div style={{ display: "flex", gap: 4, marginTop: 8 }}>
         <input
@@ -425,7 +425,7 @@ export function SlotDialog({
 
   return (
     <ModalShell title="슬롯 (Slots)" onClose={onClose} width={720}>
-      <p style={{ fontSize: 12, color: "#666", margin: "0 0 8px" }}>
+      <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "0 0 8px" }}>
         슬롯은 이름으로 불러 쓰는 줄 목록이다. 프롬프트에 <code>&lt;@이름&gt;</code>을
         적으면 체크된 줄 중 하나가 들어간다. (1회 생성에서는 랜덤 한 줄 — 조합을
         펼쳐 여러 장을 만드는 큐는 다음 단계에서.)
@@ -447,7 +447,7 @@ export function SlotDialog({
                 gap: 4,
                 padding: "6px 8px",
                 borderRadius: 4,
-                background: s.id === selectedId ? "#eee" : undefined,
+                background: s.id === selectedId ? "var(--nai-surface-2)" : undefined,
                 marginBottom: 2,
               }}
             >
@@ -480,14 +480,14 @@ export function SlotDialog({
                     if (selectedId === s.id) setSelectedId(null);
                   }
                 }}
-                style={{ border: "none", background: "none", cursor: "pointer", color: "#a00" }}
+                style={{ border: "none", background: "none", cursor: "pointer", color: "var(--nai-danger-ink)" }}
               >
                 ×
               </button>
             </div>
           ))}
           {shown.length === 0 && (
-            <p style={{ fontSize: 12, color: "#888", textAlign: "center" }}>슬롯이 없다</p>
+            <p style={{ fontSize: 12, color: "var(--nai-faint)", textAlign: "center" }}>슬롯이 없다</p>
           )}
           <div style={{ display: "flex", gap: 4, marginTop: 8 }}>
             <input
@@ -557,7 +557,7 @@ export function SlotDialog({
                     onClick={() =>
                       updateSlot(selected.id, { lines: selected.lines.filter((_, j) => j !== i) })
                     }
-                    style={{ border: "none", background: "none", cursor: "pointer", color: "#a00" }}
+                    style={{ border: "none", background: "none", cursor: "pointer", color: "var(--nai-danger-ink)" }}
                   >
                     ×
                   </button>
@@ -592,7 +592,7 @@ export function SlotDialog({
               </div>
             </div>
           ) : (
-            <p style={{ fontSize: 12, color: "#888" }}>왼쪽에서 슬롯을 고르거나 새로 만들어 주세요.</p>
+            <p style={{ fontSize: 12, color: "var(--nai-faint)" }}>왼쪽에서 슬롯을 고르거나 새로 만들어 주세요.</p>
           )}
         </div>
       </div>

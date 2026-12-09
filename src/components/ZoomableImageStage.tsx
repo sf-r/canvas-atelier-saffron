@@ -41,7 +41,7 @@ export function ZoomControls({
       <button
         title="화면에 맞추기"
         onClick={onReset}
-        style={{ minWidth: 48, borderRadius: 4, border: "none", background: "none", cursor: "pointer", padding: "0 4px", fontFamily: "monospace", fontSize: 11, color: "#666" }}
+        style={{ minWidth: 48, borderRadius: 4, border: "none", background: "none", cursor: "pointer", padding: "0 4px", fontFamily: "monospace", fontSize: 11, color: "var(--nai-muted)" }}
       >
         {label}
       </button>

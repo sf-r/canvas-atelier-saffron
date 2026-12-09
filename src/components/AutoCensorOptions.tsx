@@ -110,9 +110,9 @@ export function AutoCensorOptions({
                 onChange={(e) => toggle(item.id, e.target.checked)}
                 style={{ width: 16, height: 16 }}
               />
-              <span style={needsModel ? { color: "#999" } : undefined}>{item.label}</span>
+              <span style={needsModel ? { color: "var(--nai-faint)" } : undefined}>{item.label}</span>
               {needsModel && ntd11 !== null && (
-                <span style={{ fontSize: 10.5, color: "#999" }}>모델 필요</span>
+                <span style={{ fontSize: 10.5, color: "var(--nai-faint)" }}>모델 필요</span>
               )}
             </label>
           );
@@ -128,11 +128,11 @@ export function AutoCensorOptions({
           margin: "0 10px",
           borderRadius: 8,
           border: "1px solid #ddd",
-          background: "#fafafa",
+          background: "var(--nai-paper)",
           padding: 8,
           fontSize: 11,
           lineHeight: 1.5,
-          color: "#666",
+          color: "var(--nai-muted)",
         }}
       >
         <span>
@@ -198,11 +198,11 @@ export function AutoCensorOptions({
             margin: "0 10px",
             borderRadius: 8,
             border: "1px solid #ddd",
-            background: "#fafafa",
+            background: "var(--nai-paper)",
             padding: 8,
             fontSize: 11,
             lineHeight: 1.5,
-            color: "#666",
+            color: "var(--nai-muted)",
           }}
         >
           <span>
@@ -230,7 +230,7 @@ export function AutoCensorOptions({
         </div>
       )}
       {ntd11 === "ready" && (
-        <div style={{ margin: "0 10px", fontSize: 11, color: "#666" }}>
+        <div style={{ margin: "0 10px", fontSize: 11, color: "var(--nai-muted)" }}>
           항문·고환 검출 모델 저장됨{" "}
           <button
             onClick={() => void removeModel("ntd11")}
@@ -241,10 +241,10 @@ export function AutoCensorOptions({
         </div>
       )}
 
-      {error && <span style={{ margin: "0 10px", fontSize: 11, color: "#a00" }}>{error}</span>}
+      {error && <span style={{ margin: "0 10px", fontSize: 11, color: "var(--nai-danger-ink)" }}>{error}</span>}
 
       <div style={{ display: "flex", flexDirection: "column", gap: 4, padding: "0 10px", paddingTop: 4 }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 11, color: "#666" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 11, color: "var(--nai-muted)" }}>
           <span>민감도</span>
           <span style={{ fontFamily: "monospace" }}>{(thresholdPercent / 100).toFixed(2)}</span>
         </div>
@@ -258,7 +258,7 @@ export function AutoCensorOptions({
           onChange={(e) => onThresholdChange(Number(e.target.value))}
           style={{ width: "100%" }}
         />
-        <span style={{ fontSize: 10.5, color: "#999" }}>낮을수록 더 많이 잡는다 (기본 0.50).</span>
+        <span style={{ fontSize: 10.5, color: "var(--nai-faint)" }}>낮을수록 더 많이 잡는다 (기본 0.50).</span>
       </div>
     </div>
   );

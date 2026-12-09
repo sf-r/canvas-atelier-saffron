@@ -97,26 +97,26 @@ export function ArtistTagsDialog({
           width: 680,
           maxWidth: "100%",
           borderRadius: 8,
-          background: "#fff",
+          background: "var(--nai-surface)",
           overflow: "hidden",
         }}
       >
         <div style={{ borderBottom: "1px solid #ddd", padding: "14px 20px", fontSize: 15, fontWeight: 600 }}>
           작가 태그 분석{" "}
-          <span style={{ fontSize: 12, fontWeight: 400, color: "#999" }}>
+          <span style={{ fontSize: 12, fontWeight: 400, color: "var(--nai-faint)" }}>
             — 그림체가 닮은 작가 추정 (Kaloscope)
           </span>
         </div>
 
         {loading ? (
-          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8, padding: "64px 0", color: "#666" }}>
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8, padding: "64px 0", color: "var(--nai-muted)" }}>
             <span style={{ fontSize: 18 }}>…</span>
             <p style={{ margin: 0, fontSize: 13 }}>그림체를 분석하고 있다 — 몇 초 걸릴 수 있다.</p>
           </div>
         ) : error ? (
-          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12, padding: "56px 16px", color: "#a00" }}>
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12, padding: "56px 16px", color: "var(--nai-danger-ink)" }}>
             <p style={{ maxWidth: "80%", margin: 0, textAlign: "center", fontSize: 13 }}>{error}</p>
-            <p style={{ margin: 0, fontSize: 12, color: "#666" }}>
+            <p style={{ margin: 0, fontSize: 12, color: "var(--nai-muted)" }}>
               Hugging Face Space를 직접 부른다 — 인터넷 연결이 필요하다.
             </p>
           </div>
@@ -132,7 +132,7 @@ export function ArtistTagsDialog({
                   overflow: "hidden",
                   borderRadius: 8,
                   border: "1px solid #ddd",
-                  background: "#fafafa",
+                  background: "var(--nai-paper)",
                 }}
               >
                 {imageBase64 ? (
@@ -142,7 +142,7 @@ export function ArtistTagsDialog({
                     alt=""
                   />
                 ) : (
-                  <div style={{ display: "flex", height: 160, alignItems: "center", justifyContent: "center", color: "#999" }}>
+                  <div style={{ display: "flex", height: 160, alignItems: "center", justifyContent: "center", color: "var(--nai-faint)" }}>
                     이미지 없음
                   </div>
                 )}
@@ -153,7 +153,7 @@ export function ArtistTagsDialog({
             <div style={{ display: "flex", flex: 1, minWidth: 0, flexDirection: "column", gap: 12 }}>
               {/* 한 줄에 하나씩 — 이름 길이와 무관하게 정렬이 흐트러지지 않게 */}
               <div style={{ display: "flex", flex: 1, minHeight: 0, flexDirection: "column", gap: 4, overflowY: "auto" }}>
-                {tags.length === 0 && <span style={{ fontSize: 12, color: "#666" }}>닮은 작가를 찾지 못했다.</span>}
+                {tags.length === 0 && <span style={{ fontSize: 12, color: "var(--nai-muted)" }}>닮은 작가를 찾지 못했다.</span>}
                 {tags.map((tag) => {
                   const off = excluded.has(tag.label);
                   return (
@@ -169,17 +169,17 @@ export function ArtistTagsDialog({
                         gap: 6,
                         borderRadius: 6,
                         border: off ? "1px solid #ddd" : "1px solid #9db8e8",
-                        background: off ? "transparent" : "#e8f0fe",
+                        background: off ? "transparent" : "var(--nai-accent-soft)",
                         padding: "4px 8px",
                         fontSize: 11.5,
-                        color: off ? "#999" : "#111",
+                        color: off ? "var(--nai-faint)" : "var(--nai-ink)",
                         cursor: "pointer",
                       }}
                     >
                       <span style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", textAlign: "left" }}>
                         {tag.label}
                       </span>
-                      <span style={{ flexShrink: 0, fontFamily: "monospace", fontSize: 10, color: "#999" }}>
+                      <span style={{ flexShrink: 0, fontFamily: "monospace", fontSize: 10, color: "var(--nai-faint)" }}>
                         {formatScore(tag.score)}
                       </span>
                     </button>
@@ -187,7 +187,7 @@ export function ArtistTagsDialog({
                 })}
               </div>
               <div style={{ display: "flex", flex: "none", minHeight: 0, flexDirection: "column" }}>
-                <p style={{ margin: "0 0 4px", fontSize: 12, fontWeight: 600, color: "#666" }}>선택한 태그</p>
+                <p style={{ margin: "0 0 4px", fontSize: 12, fontWeight: 600, color: "var(--nai-muted)" }}>선택한 태그</p>
                 <textarea
                   readOnly
                   value={selectedText}
@@ -202,7 +202,7 @@ export function ArtistTagsDialog({
                     wordBreak: "break-word",
                     borderRadius: 6,
                     border: "1px solid #ddd",
-                    background: "#fafafa",
+                    background: "var(--nai-paper)",
                     padding: 8,
                     fontFamily: "monospace",
                     fontSize: 12,

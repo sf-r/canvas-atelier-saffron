@@ -18,7 +18,7 @@ function ParamRow({
   const step = 0.01;
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-      <span style={{ width: 56, flexShrink: 0, fontSize: 12, color: "#666" }}>{label}</span>
+      <span style={{ width: 56, flexShrink: 0, fontSize: 12, color: "var(--nai-muted)" }}>{label}</span>
       <button
         onClick={() => onChange(Math.max(min, Math.round((value - step) * 100) / 100))}
         style={{ width: 20, height: 20, padding: 0, cursor: "pointer" }}
@@ -75,7 +75,7 @@ export function NaiSourceBanner({
         overflow: "hidden",
         border: "1px solid #ccc",
         borderRadius: 6,
-        background: "#fff",
+        background: "var(--nai-surface)",
         height: 340,
         marginBottom: 8,
       }}
@@ -89,7 +89,7 @@ export function NaiSourceBanner({
           alignItems: "center",
           gap: 8,
           borderBottom: "1px solid #ddd",
-          background: "#f6f6f6",
+          background: "var(--nai-surface)",
           padding: "0 10px",
         }}
       >
@@ -115,7 +115,7 @@ export function NaiSourceBanner({
       </div>
 
       {/* 이미지 — 전체가 보이게, 남는 여백은 회색 배경 */}
-      <div style={{ position: "relative", flex: 1, minHeight: 0, background: "#eee" }}>
+      <div style={{ position: "relative", flex: 1, minHeight: 0, background: "var(--nai-surface-2)" }}>
         <img
           src={`data:image/png;base64,${source.imageBase64}`}
           alt=""
@@ -150,7 +150,7 @@ export function NaiSourceBanner({
           display: "flex",
           flexDirection: "column",
           gap: 6,
-          background: "#f6f6f6",
+          background: "var(--nai-surface)",
           padding: "8px 10px",
         }}
       >

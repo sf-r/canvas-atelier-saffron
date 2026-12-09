@@ -464,7 +464,7 @@ export function CensorReview({
         zIndex: 100,
         display: "flex",
         flexDirection: "column",
-        background: "#111",
+        background: "var(--nai-ink)",
         color: "#fff",
       }}
     >
@@ -696,7 +696,7 @@ export function CensorReview({
       </main>
 
       {notice && (
-        <div style={{ flexShrink: 0, padding: "6px 12px", fontSize: 12, color: "#fbbf24", background: "#111" }}>
+        <div style={{ flexShrink: 0, padding: "6px 12px", fontSize: 12, color: "#fbbf24", background: "var(--nai-ink)" }}>
           {notice}
         </div>
       )}

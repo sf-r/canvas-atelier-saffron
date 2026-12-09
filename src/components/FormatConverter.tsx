@@ -110,7 +110,7 @@ export default function FormatConverter(props: FormatConverterProps) {
   return (
     <div>
       <h2 style={{ fontSize: 14, marginTop: 0 }}>포맷 변환 (PNG / WebP / JPEG)</h2>
-      <p style={{ fontSize: 12, color: "#666", margin: "4px 0" }}>
+      <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "4px 0" }}>
         브라우저 로컬에서 바꾼다. JPEG는 투명을 배경색으로 채운다.
       </p>
 
@@ -151,7 +151,7 @@ export default function FormatConverter(props: FormatConverterProps) {
           </select>
         </label>
       </div>
-      <p style={{ fontSize: 12, color: "#666", margin: "0 0 8px" }}>
+      <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "0 0 8px" }}>
         {format === "png" ? "PNG는 무손실이라 품질 슬라이더가 적용되지 않는다." : `품질 ${quality.toFixed(2)}로 변환한다.`}{" "}
         저장 폴더: {saveFolder ? saveFolder : "(미지정 — 저장할 때 물어본다)"}
       </p>
@@ -187,7 +187,7 @@ export default function FormatConverter(props: FormatConverterProps) {
             style={{ display: "block", marginTop: 4 }}
           />
         </label>
-        <p style={{ fontSize: 12, color: "#666", margin: "6px 0 0" }}>
+        <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "6px 0 0" }}>
           파일을 여기로 끌어다 놓을 수도 있다.
         </p>
         <button onClick={addCurrent} disabled={!image} style={{ marginTop: 6 }}>
@@ -201,8 +201,8 @@ export default function FormatConverter(props: FormatConverterProps) {
             fontSize: 12,
             margin: "4px 0 8px",
             padding: 6,
-            background: message.kind === "error" ? "#fdecea" : "#eaf7ea",
-            color: message.kind === "error" ? "#a00" : "#2a662a",
+            background: message.kind === "error" ? "var(--nai-err-bg)" : "var(--nai-ok-bg)",
+            color: message.kind === "error" ? "var(--nai-danger-ink)" : "var(--nai-ok-ink)",
           }}
         >
           {message.text}

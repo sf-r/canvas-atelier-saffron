@@ -46,6 +46,9 @@ import { MosaicEditorPage } from "./MosaicEditor";
 import { PixelateEditorPage } from "./PixelateEditor";
 import { ArtistTagsDialog } from "./ArtistTagsDialog";
 import { ZoomableImageStage } from "./ZoomableImageStage";
+import NaiStyleRestore, { type NaiStyleRestoreJob } from "./NaiStyleRestore";
+import NaiCensorFolder from "./NaiCensorFolder";
+import type { NaiQueueItem } from "../lib/naiQueue";
 
 type LocalTool = "auto-censor" | "mosaic" | "pixelate" | "strip-meta" | "alpha-break" | "artist-tags";
 type DirectorTool = DirectorAiToolId | LocalTool;
@@ -84,6 +87,10 @@ interface DirectorToolsProps {
   naiToken: string;
   /** Opus 구독 여부 (AI 도구 예상 비용 계산에 쓴다). */
   isOpus: boolean;
+  /** 생성 큐 현황 — 그림체 복구 항목의 진행 상태를 보여준다. */
+  queueItems: NaiQueueItem[];
+  /** 그림체 복구 작업을 생성 큐에 넣는다 (NaiPopup의 handleRestoreEnqueue). */
+  onEnqueueRestore: (jobs: NaiStyleRestoreJob[]) => NaiQueueItem[] | null;
 }
 
 function dataUrlToBlob(dataUrl: string): Promise<Blob> {
@@ -114,8 +121,8 @@ function CostChip({ cost }: { cost: number | null }) {
       style={{
         flexShrink: 0,
         borderRadius: 4,
-        background: "#e6f4ea",
-        color: "#1e7e34",
+        background: "var(--nai-ok-bg)",
+        color: "var(--nai-ok-ink)",
         padding: "1px 6px",
         fontSize: 11,
         fontWeight: 600,
@@ -128,8 +135,8 @@ function CostChip({ cost }: { cost: number | null }) {
       style={{
         flexShrink: 0,
         borderRadius: 4,
-        background: "#fdecea",
-        color: "#a00",
+        background: "var(--nai-err-bg)",
+        color: "var(--nai-danger-ink)",
         padding: "1px 6px",
         fontSize: 11,
         fontWeight: 600,
@@ -144,7 +151,7 @@ function CostChip({ cost }: { cost: number | null }) {
 type EditorKind = { kind: "mosaic" | "pixelate"; autoCensor: boolean };
 
 export default function DirectorTools(props: DirectorToolsProps) {
-  const { image, saveFolder, onImageChange, onAppendToPrompt, naiToken, isOpus } = props;
+  const { image, saveFolder, onImageChange, onAppendToPrompt, naiToken, isOpus, queueItems, onEnqueueRestore } = props;
   const [tool, setTool] = useState<DirectorTool>("auto-censor");
   const [history, setHistory] = useState<LoadedImage[]>(image ? [image] : []);
   const [historyIdx, setHistoryIdx] = useState(0);
@@ -506,7 +513,7 @@ export default function DirectorTools(props: DirectorToolsProps) {
   return (
     <div>
       <h2 style={{ fontSize: 14, marginTop: 0 }}>Director 도구</h2>
-      <p style={{ fontSize: 12, color: "#666", margin: "4px 0" }}>
+      <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "4px 0" }}>
         로컬 무료 도구와 Anlas를 쓰는 AI 도구가 있다. AI 도구는 이미지를 NovelAI 서버로 보내고
         Anlas가 차감되니, 실행 전에 칩에 뜬 예상 비용을 확인해 주세요.
       </p>
@@ -545,15 +552,15 @@ export default function DirectorTools(props: DirectorToolsProps) {
             fontSize: 12,
             margin: "4px 0 8px",
             padding: 6,
-            background: message.kind === "error" ? "#fdecea" : "#eaf7ea",
-            color: message.kind === "error" ? "#a00" : "#2a662a",
+            background: message.kind === "error" ? "var(--nai-err-bg)" : "var(--nai-ok-bg)",
+            color: message.kind === "error" ? "var(--nai-danger-ink)" : "var(--nai-ok-ink)",
           }}
         >
           {message.text}
         </p>
       )}
 
-      <h3 style={{ fontSize: 12, color: "#666", margin: "8px 0 4px" }}>AI 도구 (Anlas 사용)</h3>
+      <h3 style={{ fontSize: 12, color: "var(--nai-muted)", margin: "8px 0 4px" }}>AI 도구 (Anlas 사용)</h3>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 8 }}>
         {DIRECTOR_AI_TOOLS.map((t) => (
           <button
@@ -565,7 +572,7 @@ export default function DirectorTools(props: DirectorToolsProps) {
               padding: "6px 10px",
               borderRadius: 4,
               border: tool === t.id ? "2px solid #333" : "1px solid #bbb",
-              background: tool === t.id ? "#eee" : "#fff",
+              background: tool === t.id ? "var(--nai-surface-2)" : "var(--nai-surface)",
               cursor: "pointer",
               display: "flex",
               alignItems: "center",
@@ -578,7 +585,7 @@ export default function DirectorTools(props: DirectorToolsProps) {
         ))}
       </div>
 
-      <h3 style={{ fontSize: 12, color: "#666", margin: "8px 0 4px" }}>로컬 무료</h3>
+      <h3 style={{ fontSize: 12, color: "var(--nai-muted)", margin: "8px 0 4px" }}>로컬 무료</h3>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 8 }}>
         {LOCAL_TOOL_LABELS.map((t) => (
           <button
@@ -590,7 +597,7 @@ export default function DirectorTools(props: DirectorToolsProps) {
               padding: "6px 10px",
               borderRadius: 4,
               border: tool === t.id ? "2px solid #333" : "1px solid #bbb",
-              background: tool === t.id ? "#eee" : "#fff",
+              background: tool === t.id ? "var(--nai-surface-2)" : "var(--nai-surface)",
               cursor: "pointer",
               display: "flex",
               alignItems: "center",
@@ -602,7 +609,16 @@ export default function DirectorTools(props: DirectorToolsProps) {
           </button>
         ))}
       </div>
-      <p style={{ fontSize: 12, color: "#666", margin: "0 0 8px" }}>
+      <h3 style={{ fontSize: 12, color: "var(--nai-muted)", margin: "8px 0 4px" }}>커스텀 도구</h3>
+      <div style={{ display: "grid", gap: 8, marginBottom: 8 }}>
+        <NaiStyleRestore
+          hasToken={naiToken.trim().length > 0}
+          queueItems={queueItems}
+          onEnqueue={onEnqueueRestore}
+        />
+        <NaiCensorFolder />
+      </div>
+      <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "0 0 8px" }}>
         {isAiTool(tool)
           ? DIRECTOR_AI_TOOLS.find((t) => t.id === tool)?.desc
           : LOCAL_TOOL_LABELS.find((t) => t.id === tool)?.desc}
@@ -633,7 +649,7 @@ export default function DirectorTools(props: DirectorToolsProps) {
           height: "52vh",
           border: dragOver ? "2px dashed #333" : "1px solid #ccc",
           borderRadius: 4,
-          background: "#fafafa",
+          background: "var(--nai-paper)",
           overflow: "hidden",
         }}
       >
@@ -684,7 +700,7 @@ export default function DirectorTools(props: DirectorToolsProps) {
               >
                 ↩
               </button>
-              <span style={{ height: 20, width: 1, background: "#ddd", margin: "0 2px" }} />
+              <span style={{ height: 20, width: 1, background: "var(--nai-line)", margin: "0 2px" }} />
               <button
                 onClick={() => fileRef.current?.click()}
                 title="다른 이미지 열기"
@@ -708,7 +724,7 @@ export default function DirectorTools(props: DirectorToolsProps) {
               borderRadius: 8,
               border: "2px dashed #ccc",
               padding: 32,
-              color: "#999",
+              color: "var(--nai-faint)",
             }}
             onClick={() => fileRef.current?.click()}
           >
@@ -731,7 +747,7 @@ export default function DirectorTools(props: DirectorToolsProps) {
         />
       </div>
       {current && (
-        <p style={{ fontSize: 12, color: "#666" }}>
+        <p style={{ fontSize: 12, color: "var(--nai-muted)" }}>
           {current.name} ({current.width}×{current.height})
           {isResult ? " · 결과가 쌓인 상태 (되돌리기 가능)" : ""}
         </p>
@@ -801,7 +817,7 @@ export default function DirectorTools(props: DirectorToolsProps) {
               </div>
             )}
             {!naiToken.trim() && (
-              <p style={{ color: "#a00" }}>NAI 토큰을 먼저 입력해 주세요 (생성 탭에서 입력).</p>
+              <p style={{ color: "var(--nai-danger-ink)" }}>NAI 토큰을 먼저 입력해 주세요 (생성 탭에서 입력).</p>
             )}
             <button
               onClick={() => void runAiTool(tool)}
@@ -816,7 +832,7 @@ export default function DirectorTools(props: DirectorToolsProps) {
                     ? `${selectedAiLabel} 적용 (-${selectedCost} Anlas)`
                     : `${selectedAiLabel} 적용 (무료)`}
             </button>
-            <p style={{ color: "#666" }}>
+            <p style={{ color: "var(--nai-muted)" }}>
               AI 도구는 이미지를 NovelAI 서버로 보내고 Anlas가 차감된다. 웹 브라우저에서는
               NovelAI 직접 호출(CORS)이 막힐 수 있어 데스크톱 앱(.exe)으로 쓰는 게 좋다.
             </p>
@@ -838,8 +854,8 @@ export default function DirectorTools(props: DirectorToolsProps) {
                     ? "검출 중…"
                     : "자동 검열 실행"}
               </button>
-              {censorResult && <span style={{ marginLeft: 8, color: "#666" }}>{censorResult}</span>}
-              <p style={{ color: "#666" }}>
+              {censorResult && <span style={{ marginLeft: 8, color: "var(--nai-muted)" }}>{censorResult}</span>}
+              <p style={{ color: "var(--nai-muted)" }}>
                 ONNX 검출 모델로 가릴 곳을 찾는다. 적용하기 전에 검토 화면에서 확인하고 고칠 수 있다.
                 모델이 없으면 위에서 URL로 받거나 파일을 올려 주세요.
               </p>
@@ -851,7 +867,7 @@ export default function DirectorTools(props: DirectorToolsProps) {
             <button onClick={() => openEditor("mosaic", false)} disabled={!current}>
               모자이크 편집기 열기
             </button>
-            <p style={{ color: "#666" }}>붓으로 칠한 곳만 모자이크한다. 별도 편집 페이지에서 작업한다.</p>
+            <p style={{ color: "var(--nai-muted)" }}>붓으로 칠한 곳만 모자이크한다. 별도 편집 페이지에서 작업한다.</p>
           </div>
         )}
         {tool === "pixelate" && (
@@ -859,7 +875,7 @@ export default function DirectorTools(props: DirectorToolsProps) {
             <button onClick={() => openEditor("pixelate", false)} disabled={!current}>
               픽셀화 편집기 열기
             </button>
-            <p style={{ color: "#666" }}>이미지 전체를 픽셀 아트로 바꾼다. 도트 크기·색 수·디더링·톤을 고른다.</p>
+            <p style={{ color: "var(--nai-muted)" }}>이미지 전체를 픽셀 아트로 바꾼다. 도트 크기·색 수·디더링·톤을 고른다.</p>
           </div>
         )}
         {tool === "strip-meta" && (
@@ -867,7 +883,7 @@ export default function DirectorTools(props: DirectorToolsProps) {
             <button onClick={() => void applyStripMeta()} disabled={!current || busy}>
               메타데이터 제거 적용
             </button>
-            <p style={{ color: "#666" }}>PNG로 다시 인코딩해서 EXIF·NAI 프롬프트 정보를 지운다.</p>
+            <p style={{ color: "var(--nai-muted)" }}>PNG로 다시 인코딩해서 EXIF·NAI 프롬프트 정보를 지운다.</p>
           </div>
         )}
         {tool === "alpha-break" && (
@@ -882,7 +898,7 @@ export default function DirectorTools(props: DirectorToolsProps) {
             <button onClick={() => void applyBreakAlpha()} disabled={!current || busy}>
               알파 깨기 적용
             </button>
-            <p style={{ color: "#666" }}>투명을 배경색으로 합쳐 숨긴 메타데이터를 지운 PNG로 만든다.</p>
+            <p style={{ color: "var(--nai-muted)" }}>투명을 배경색으로 합쳐 숨긴 메타데이터를 지운 PNG로 만든다.</p>
           </div>
         )}
         {tool === "artist-tags" && (
@@ -890,7 +906,7 @@ export default function DirectorTools(props: DirectorToolsProps) {
             <button onClick={() => setArtistOpen(true)} disabled={!current || busy}>
               작가 태그 분석
             </button>
-            <p style={{ color: "#666" }}>
+            <p style={{ color: "var(--nai-muted)" }}>
               이미지를 Kaloscope 스타일 분류기(Hugging Face Space)에 보내 그림체가 닮은 작가 태그를 받는다.
               Anlas는 안 쓰고 인터넷이 필요하다.
             </p>

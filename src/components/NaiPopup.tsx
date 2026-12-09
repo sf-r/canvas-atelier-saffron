@@ -133,6 +133,8 @@ import type { LoadedImage } from "../lib/director";
 import { imageDimensions } from "../lib/director";
 import DirectorTools from "./DirectorTools";
 import FormatConverter from "./FormatConverter";
+import { applyNaiTheme, loadNaiThemeId, saveNaiThemeId, type NaiThemeId } from "../lib/naiTheme";
+import type { NaiStyleRestoreJob } from "./NaiStyleRestore";
 
 type NaiTab = "generate" | "director" | "convert" | "history";
 
@@ -145,6 +147,14 @@ function promptToTags(prompt: string): string[] {
 
 export default function NaiPopup() {
   const [tab, setTab] = useState<NaiTab>("generate");
+  const [themeId, setThemeId] = useState<NaiThemeId>(() => loadNaiThemeId());
+
+  function handleThemeToggle() {
+    const next: NaiThemeId = themeId === "dark" ? "light" : "dark";
+    setThemeId(next);
+    saveNaiThemeId(next);
+    applyNaiTheme(next);
+  }
   const [model, setModel] = useState<NaiModelId>(DEFAULT_NAI_MODEL);
   const [width, setWidth] = useState(832);
   const [height, setHeight] = useState(1216);
@@ -1099,6 +1109,191 @@ export default function NaiPopup() {
   }
 
 
+  /**
+   * 그림체 복구 — 메타데이터 요청들을 생성 큐에 넣는다.
+   * 들어간 순서대로 큐 항목을 돌려준다. 생성 중이면 null을 돌려준다.
+   * (NaiStyleRestore 카드가 항목별 진행 상태를 보여주는 데 쓴다.)
+   */
+  function handleRestoreEnqueue(jobs: NaiStyleRestoreJob[]): NaiQueueItem[] | null {
+    if (busy || queueRef.current?.hasActive) {
+      setMessage({ text: "지금은 생성 중이다. 끝난 뒤 다시 시도해 주세요.", kind: "error" });
+      return null;
+    }
+    if (!getActiveNaiKey()) {
+      setMessage({ text: "NAI 토큰을 먼저 입력해 주세요.", kind: "error" });
+      return null;
+    }
+    saveNaiKey(apiKey, keyMode);
+
+    const queueJobs: NaiQueueJob[] = jobs.map((j) => ({
+      prompt: j.request.prompt,
+      negativePrompt: j.request.negativePrompt,
+      characterPrompts: j.request.characterPrompts.map((c) => ({ ...c, center: c.center ?? { x: 0.5, y: 0.5 }, enabled: true })),
+      seed: j.request.seed,
+      slotLabel: "",
+      restore: j.request,
+    }));
+
+    setBusy(true);
+    setMessage(null);
+    setPreviewPng(null);
+    setProgress(null);
+    setGenStartAt(Date.now());
+    genStartRef.current = Date.now();
+
+    let firstImageSet = false;
+    const queue = new NaiGenerationQueue({
+      onChange: (items) => setQueueItems(items),
+      onItemDone: (item, image) => {
+        setResults((prev) => [...prev, image]);
+        if (!firstImageSet) {
+          firstImageSet = true;
+          void imageDimensions(image.dataUrl).then((dims) => {
+            setCurrentImage({
+              dataUrl: image.dataUrl,
+              base64: image.dataUrl.replace(/^data:[^,]+,/, ""),
+              width: dims.width,
+              height: dims.height,
+              name: image.filename,
+            });
+          });
+        }
+        const started = genStartRef.current;
+        if (started) {
+          const d = Date.now() - started;
+          if (d > 500 && d < 600000) {
+            setAvgDurationMs((prev) => {
+              const next = prev == null ? d : Math.round(prev * 0.7 + d * 0.3);
+              try {
+                localStorage.setItem("canvas-atelier-nai-gen-avg-ms", String(next));
+              } catch {
+                // 무시한다.
+              }
+              return next;
+            });
+          }
+        }
+        const doneJob = queue.jobFor(item.id);
+        const req = doneJob.restore;
+        if (!req) return;
+        const metadata: NaiHistoryMetadata = {
+          prompt: doneJob.prompt,
+          negativePrompt: doneJob.negativePrompt,
+          model: req.model,
+          width: req.width,
+          height: req.height,
+          steps: req.steps,
+          scale: req.cfgScale,
+          sampler: req.sampler,
+          ucPreset: req.ucPreset,
+          qualityToggle: false,
+          cfgRescale: req.cfgRescale,
+          noiseSchedule: req.noiseSchedule,
+          variety: req.variety,
+          transparentBackground: req.transparentBackground ?? false,
+          effort: req.effort,
+          characterPrompts: doneJob.characterPrompts,
+          useCoords: req.useCoords,
+          sourceStrength: req.source.strength,
+          sourceNoise: req.source.noise,
+        };
+        void recordHistory(image, doneJob, "i2i", metadata);
+      },
+      onItemFailed: (item, error) => {
+        setMessage({ text: `시드 ${item.seed} 그림체 복구 실패: ${error}`, kind: "error" });
+      },
+    });
+    queueRef.current = queue;
+    const created = queue.enqueue(queueJobs);
+
+    const generateOne = async (
+      job: NaiQueueJob,
+      signal: AbortSignal,
+      onProgress: (stepIx: number, totalSteps: number, previewDataUrl?: string) => void,
+    ): Promise<NaiGeneratedImage> => {
+      const req = job.restore;
+      if (!req) throw new NaiError("config", "그림체 복구 요청이 없다.");
+      genStartRef.current = Date.now();
+      setGenStartAt(Date.now());
+      const effModel =
+        req.effort === "medium" && req.model === "nai-diffusion-5-full"
+          ? NAI_V5_FULL_MEDIUM
+          : req.model;
+      const totalSteps = effectiveSteps(effModel, req.steps);
+      // 메타데이터 프롬프트는 최종 병합본이라 와일드카드·주석 처리를 하지 않는다.
+      const opts = {
+        apiKey: getActiveNaiKey(),
+        model: req.model,
+        prompt: req.prompt,
+        negativePrompt: req.negativePrompt,
+        width: req.width,
+        height: req.height,
+        steps: req.steps,
+        scale: req.cfgScale,
+        seed: job.seed,
+        sampler: req.sampler,
+        count: 1,
+        ucPreset: req.ucPreset,
+        qualityToggle: false,
+        cfgRescale: req.cfgRescale,
+        noiseSchedule: req.noiseSchedule,
+        variety: req.variety,
+        transparentBackground: req.transparentBackground ?? false,
+        effort: req.effort,
+        characterPrompts: job.characterPrompts,
+        useCoords: req.useCoords,
+        source: {
+          imageBase64: req.source.imageBase64,
+          strength: req.source.strength,
+          noise: req.source.noise,
+        },
+      };
+      if (streamingEnabled) {
+        return generateNaiImageStream(opts, {
+          signal,
+          onProgress: (stepIx, preview) => {
+            const previewDataUrl = preview
+              ? `data:image/png;base64,${bytesToBase64(preview)}`
+              : undefined;
+            onProgress(stepIx, totalSteps, previewDataUrl);
+          },
+        });
+      }
+      const images = await generateNaiImage(opts);
+      if (images.length === 0) throw new NaiError("empty", "NovelAI 응답에 이미지가 없었다.");
+      return images[0];
+    };
+
+    void queue
+      .run(generateOne, (stepIx, total, previewDataUrl) => {
+        setProgress({ stepIx, totalSteps: total });
+        if (previewDataUrl) setPreviewPng(previewDataUrl);
+      })
+      .then(() => {
+        const done = created.filter((i) => i.state === "done").length;
+        const failed = created.filter((i) => i.state === "failed").length;
+        const cancelled = created.filter((i) => i.state === "cancelled").length;
+        if (done > 0) {
+          setMessage({
+            text: `그림체 복구 ${done}장을 만들었다.${failed > 0 ? ` 실패 ${failed}장.` : ""}${cancelled > 0 ? ` 취소 ${cancelled}장.` : ""}`,
+            kind: "ok",
+          });
+        } else if (failed > 0) {
+          setMessage({ text: `${failed}장 그림체 복구에 실패했다.`, kind: "error" });
+        }
+      })
+      .finally(() => {
+        setBusy(false);
+        setProgress(null);
+        setPreviewPng(null);
+        setGenStartAt(null);
+        genStartRef.current = null;
+        queueRef.current = null;
+        void refreshSubscription();
+      });
+    return created;
+  }
+
   async function handleSaveAll() {
     if (results.length === 0) return;
     setSaving(true);
@@ -1198,11 +1393,18 @@ export default function NaiPopup() {
   const allSizes = [...NAI_SIZES, ...customSizes];
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100vh", fontFamily: "sans-serif", fontSize: 13 }}>
-      <header style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", borderBottom: "1px solid #ccc" }}>
+    <div style={{ display: "flex", flexDirection: "column", height: "100vh", fontFamily: "sans-serif", fontSize: 13, background: "var(--nai-paper)", color: "var(--nai-ink)" }}>
+      <header style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", borderBottom: "1px solid var(--nai-line)" }}>
         <h1 style={{ fontSize: 16, margin: 0 }}>NAI</h1>
-        <span style={{ color: "#666", fontSize: 12 }}>캔버스 아틀리에 — 이미지 생성 + Director 도구</span>
+        <span style={{ color: "var(--nai-muted)", fontSize: 12 }}>캔버스 아틀리에 — 이미지 생성 + Director 도구</span>
         <span style={{ flex: 1 }} />
+        <button
+          onClick={handleThemeToggle}
+          data-nai-theme-toggle
+          title={themeId === "dark" ? "라이트 테마로 바꾸기" : "다크 테마로 바꾸기"}
+        >
+          {themeId === "dark" ? "☀ 라이트" : "🌙 다크"}
+        </button>
         <button onClick={() => void closeNaiWindow()}>닫기</button>
       </header>
 
@@ -1221,8 +1423,8 @@ export default function NaiPopup() {
             style={{
               padding: "6px 12px",
               borderRadius: 4,
-              border: tab === id ? "2px solid #333" : "1px solid #bbb",
-              background: tab === id ? "#eee" : "#fff",
+              border: tab === id ? "2px solid var(--nai-accent)" : "1px solid var(--nai-line)",
+              background: tab === id ? "var(--nai-accent-soft)" : "var(--nai-surface)",
               cursor: "pointer",
             }}
           >
@@ -1236,8 +1438,8 @@ export default function NaiPopup() {
           style={{
             margin: "8px 12px 0",
             padding: 8,
-            background: message.kind === "error" ? "#fdecea" : "#eaf7ea",
-            color: message.kind === "error" ? "#a00" : "#2a662a",
+            background: message.kind === "error" ? "var(--nai-err-bg)" : "var(--nai-ok-bg)",
+            color: message.kind === "error" ? "var(--nai-err-ink)" : "var(--nai-ok-ink)",
             fontSize: 12,
           }}
         >
@@ -1245,11 +1447,15 @@ export default function NaiPopup() {
         </p>
       )}
 
-      <div style={{ flex: 1, overflowY: "auto", padding: 12 }}>
+      <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
         {tab === "generate" && (
-          <div>
+          <div style={{ display: "flex", flex: 1, minHeight: 0 }}>
+            <div
+              data-nai-col="prompt"
+              style={{ width: 360, flexShrink: 0, overflowY: "auto", padding: 12, borderRight: "1px solid var(--nai-line)" }}
+            >
             <h2 style={{ fontSize: 14, marginTop: 0 }}>NAI API 키 (직접 입력)</h2>
-            <p style={{ fontSize: 12, color: "#666", margin: "4px 0" }}>
+            <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "4px 0" }}>
               각자 자기 NovelAI 토큰을 직접 넣어서 쓴다. 공용 백엔드·공유 키 없음. 키는 서버로 안
               보낸다. 토큰은 NovelAI 계정 설정에서 받는 영구 액세스 토큰이다.
             </p>
@@ -1267,7 +1473,7 @@ export default function NaiPopup() {
                 style={{ display: "block", width: "100%", boxSizing: "border-box", marginTop: 2, padding: 4 }}
               />
             </label>
-            <p style={{ fontSize: 12, color: "#666", margin: "2px 0 4px" }}>
+            <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "2px 0 4px" }}>
               {keySaved ? `저장된 키 있음 (${maskNaiKey(apiKey)})` : "저장된 키 없음"}
             </p>
             <div style={{ fontSize: 12, marginBottom: 4 }}>
@@ -1293,7 +1499,7 @@ export default function NaiPopup() {
                 구독 새로고침
               </button>
             </div>
-            <p style={{ fontSize: 12, color: "#666", margin: "4px 0 12px" }}>
+            <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "4px 0 12px" }}>
               구독:{" "}
               {subLoading
                 ? "불러오는 중..."
@@ -1303,7 +1509,7 @@ export default function NaiPopup() {
                     ? "구독 정보를 불러오지 못했다. 웹 브라우저에서는 NovelAI 직접 호출이 막혀 있을 수 있다 (exe에서는 된다)."
                     : "키를 저장하면 구독 정보(Anlas 잔액·Opus 게이지)를 불러온다."}
             </p>
-            <p style={{ fontSize: 12, color: "#666", margin: "4px 0 12px" }}>
+            <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "4px 0 12px" }}>
               주의: NovelAI는 브라우저 직접 호출(CORS)을 허용하지 않아서, 웹 브라우저에서는 생성이
               막힐 수 있다. 막히면 안내가 뜬다. 저장 폴더:{" "}
               {saveFolder ? saveFolder : "(미지정 — 저장할 때 물어본다)"}
@@ -1341,7 +1547,7 @@ export default function NaiPopup() {
                         padding: "6px 12px",
                         borderRadius: 4,
                         border: effort === level ? "2px solid #333" : "1px solid #bbb",
-                        background: effort === level ? "#eee" : "#fff",
+                        background: effort === level ? "var(--nai-surface-2)" : "var(--nai-surface)",
                         cursor: "pointer",
                       }}
                     >
@@ -1350,7 +1556,7 @@ export default function NaiPopup() {
                   ))}
                 </div>
                 {medium && (
-                  <p style={{ fontSize: 12, color: "#666", margin: "4px 0 0" }}>
+                  <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "4px 0 0" }}>
                     Medium effort는 steps 14·샘플러·UC Heavy로 고정되고, 사용자 네거티브는 보내지
                     않으며 CFG Rescale이 없다. High 설정은 그대로 저장돼 있다.
                   </p>
@@ -1428,7 +1634,7 @@ export default function NaiPopup() {
                       border: "1px solid #bbb",
                       borderRadius: 4,
                       padding: "2px 4px",
-                      background: `${s.width}×${s.height}` === sizeValue ? "#eee" : "#fff",
+                      background: `${s.width}×${s.height}` === sizeValue ? "var(--nai-surface-2)" : "var(--nai-surface)",
                     }}
                   >
                     <button
@@ -1443,7 +1649,7 @@ export default function NaiPopup() {
                     <button
                       onClick={() => handleRemoveCustomSize(i)}
                       title="커스텀 해상도 삭제"
-                      style={{ border: "none", background: "none", cursor: "pointer", padding: 0, color: "#a00" }}
+                      style={{ border: "none", background: "none", cursor: "pointer", padding: 0, color: "var(--nai-danger-ink)" }}
                     >
                       ×
                     </button>
@@ -1477,7 +1683,7 @@ export default function NaiPopup() {
                     e.target.value = "";
                   }}
                 />
-                <span style={{ fontSize: 12, color: "#666" }}>
+                <span style={{ fontSize: 12, color: "var(--nai-muted)" }}>
                   원본을 넣으면 그 그림을 바탕으로 다시 그린다. 마스크를 그리면 인페인트가 된다.
                 </span>
               </div>
@@ -1625,7 +1831,7 @@ export default function NaiPopup() {
                 <span style={{ fontWeight: 600 }}>네거티브 프롬프트</span>
                 {!medium && <TokenBadge tokens={negTokens} limit={tokenLimit} />}
                 {medium && (
-                  <span style={{ fontSize: 11, color: "#888" }}>
+                  <span style={{ fontSize: 11, color: "var(--nai-faint)" }}>
                     Medium effort에서는 사용자 네거티브를 보내지 않는다
                   </span>
                 )}
@@ -1799,7 +2005,7 @@ export default function NaiPopup() {
                 />
               </label>
             </div>
-            <div style={{ fontSize: 12, color: "#666", marginTop: 8 }}>
+            <div style={{ fontSize: 12, color: "var(--nai-muted)", marginTop: 8 }}>
               <label>
                 <input
                   type="checkbox"
@@ -1829,7 +2035,11 @@ export default function NaiPopup() {
             <button onClick={handleGenerate} disabled={busy} style={{ marginTop: 8 }}>
               {busy ? "생성 중..." : source?.maskBase64 ? "인페인트 생성" : source ? "img2img 생성" : "이미지 생성"}
             </button>
-
+            </div>
+            <div
+              data-nai-col="preview"
+              style={{ flex: 1, minWidth: 0, overflowY: "auto", padding: 12 }}
+            >
             {(busy || queueItems.length > 0) && (
               <div
                 style={{
@@ -1842,24 +2052,24 @@ export default function NaiPopup() {
                 {progress ? (
                   <div>
                     <div
-                      style={{ height: 6, background: "#eee", borderRadius: 3, overflow: "hidden" }}
+                      style={{ height: 6, background: "var(--nai-surface-2)", borderRadius: 3, overflow: "hidden" }}
                     >
                       <div
                         style={{
                           height: "100%",
                           width: `${Math.min(100, Math.round((progress.stepIx / Math.max(1, progress.totalSteps)) * 100))}%`,
-                          background: "#333",
+                          background: "var(--nai-ink)",
                           borderRadius: 3,
                         }}
                       />
                     </div>
-                    <p style={{ fontSize: 12, color: "#666", margin: "4px 0" }}>
+                    <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "4px 0" }}>
                       {progress.stepIx}/{progress.totalSteps} 스텝
                       {etaText ? ` · ${etaText}` : ""}
                     </p>
                   </div>
                 ) : busy ? (
-                  <p style={{ fontSize: 12, color: "#666", margin: "4px 0" }}>
+                  <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "4px 0" }}>
                     준비 중... (바이브 인코딩·연결)
                   </p>
                 ) : null}
@@ -1909,7 +2119,7 @@ export default function NaiPopup() {
                   {results.map((r) => (
                     <div key={r.filename} style={{ width: 220, border: "1px solid #ccc", borderRadius: 4, padding: 6 }}>
                       <img src={r.dataUrl} alt={r.filename} style={{ width: "100%", display: "block" }} />
-                      <p style={{ fontSize: 11, color: "#666", margin: "4px 0" }}>
+                      <p style={{ fontSize: 11, color: "var(--nai-muted)", margin: "4px 0" }}>
                         {r.filename} (시드 {r.seed})
                       </p>
                       <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
@@ -1920,16 +2130,29 @@ export default function NaiPopup() {
                     </div>
                   ))}
                 </div>
-                <p style={{ fontSize: 12, color: "#666" }}>
+                <p style={{ fontSize: 12, color: "var(--nai-muted)" }}>
                   “태그를 이미지 노드로”는 프롬프트 태그만 캔버스 이미지 노드에 넣는다. 실제
                   이미지는 Rplay 스토리 엔진에서 넣는다 (images[]는 빈 배열 유지).
                 </p>
               </div>
             )}
+            {!(busy || queueItems.length > 0) && results.length === 0 && (
+              <p style={{ fontSize: 12, color: "var(--nai-muted)" }}>
+                왼쪽에서 프롬프트를 적고 생성하면 여기에 결과 이미지가 나온다.
+              </p>
+            )}
+            </div>
+            <div
+              data-nai-col="history"
+              style={{ width: 240, flexShrink: 0, overflowY: "auto", padding: 12, borderLeft: "1px solid var(--nai-line)" }}
+            >
+              <NaiHistoryPanel refreshSignal={historyRefresh} onLoad={applyHistoryRecord} />
+            </div>
           </div>
         )}
 
         {tab === "director" && (
+          <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: 12 }}>
           <DirectorTools
             image={currentImage}
             saveFolder={saveFolder}
@@ -1940,13 +2163,22 @@ export default function NaiPopup() {
             }}
             naiToken={apiKey}
             isOpus={subscription?.tier === "opus"}
+            queueItems={queueItems}
+            onEnqueueRestore={handleRestoreEnqueue}
           />
+          </div>
         )}
 
-        {tab === "convert" && <FormatConverter image={currentImage} saveFolder={saveFolder} />}
+        {tab === "convert" && (
+          <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: 12 }}>
+            <FormatConverter image={currentImage} saveFolder={saveFolder} />
+          </div>
+        )}
 
         {tab === "history" && (
-          <NaiHistoryPanel refreshSignal={historyRefresh} onLoad={applyHistoryRecord} />
+          <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: 12 }}>
+            <NaiHistoryPanel refreshSignal={historyRefresh} onLoad={applyHistoryRecord} />
+          </div>
         )}
       </div>
 
