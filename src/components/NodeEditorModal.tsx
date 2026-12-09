@@ -1,10 +1,9 @@
 // 노드 편집 모달: 노드를 클릭하면 화면 가운데 뜨는 새 창.
-// 오른쪽 사이드바에는 공통 스토리 패널만 남기고, 노드 편집은 이 모달에서 한다.
+// 오른쪽 사이드바에는 공통 스토리 패널과 개인 AI 연결이 있고, 노드 편집은 이 모달에서 한다.
 // DetailPanel을 그대로 재사용한다 (편집 로직 중복 없음).
 
 import { useEffect } from "react";
 import DetailPanel from "./DetailPanel";
-import AiPanel from "./AiPanel";
 import { nodeDisplayName } from "../lib/canvas";
 import type { CanvasConnection, CanvasNode } from "../lib/canvas";
 import type { CommonTemplate } from "../lib/commonPanel";
@@ -19,8 +18,6 @@ interface Props {
   onChangeNode: (node: CanvasNode) => void;
   onDeleteNode: (uid: string) => void;
   onDeleteConnection: (uid: string) => void;
-  onApplyAiToNode: (uid: string, field: string, text: string) => void;
-  onApplyAiToCommon: (field: "coreContext" | "text", text: string) => void;
   onSelectNode: (uid: string) => void;
   onClose: () => void;
 }
@@ -105,14 +102,6 @@ export default function NodeEditorModal(props: Props) {
           onDeleteNode={props.onDeleteNode}
           onDeleteConnection={props.onDeleteConnection}
         />
-        <div style={{ borderTop: "1px solid #eee", marginTop: 8 }}>
-          <AiPanel
-            selectedNode={node}
-            commonTemplate={props.commonTemplate}
-            onApplyToNode={props.onApplyAiToNode}
-            onApplyToCommon={props.onApplyAiToCommon}
-          />
-        </div>
       </div>
     </div>
   );
