@@ -368,6 +368,13 @@ export function randomSeed(): number {
   return Math.floor(Math.random() * 4294967295);
 }
 
+export interface NaiCharacterPromptInput {
+  prompt: string;
+  negativePrompt: string;
+  enabled: boolean;
+  center: { x: number; y: number };
+}
+
 export interface NaiGenerateOptions {
   apiKey: string;
   model: NaiModelId;
@@ -398,6 +405,10 @@ export interface NaiGenerateOptions {
   transparentBackground?: boolean;
   /** V5 Full Effort. Medium이면 별도 증류 모델로 보내고 설정을 고정한다. 기본 high. */
   effort?: NaiEffort;
+  /** 캐릭터 프롬프트 (nais3 characterPrompts와 동일 형식). */
+  characterPrompts?: NaiCharacterPromptInput[];
+  /** 캐릭터 위치 지정 (2명 이상일 때만 적용된다). 기본 false. */
+  useCoords?: boolean;
 }
 
 export interface NaiGeneratedImage {
@@ -437,10 +448,14 @@ function modelDef(model: NaiModelId): NaiModelDef {
 }
 
 /** V4+용 v4_prompt / v4_negative_prompt 블록. */
-function v4PromptBlock(text: string): Record<string, unknown> {
+function v4PromptBlock(
+  text: string,
+  charCaptions: { char_caption: string; centers: { x: number; y: number }[] }[] = [],
+  useCoords = false,
+): Record<string, unknown> {
   return {
-    caption: { base_caption: text, char_captions: [] },
-    use_coords: false,
+    caption: { base_caption: text, char_captions: charCaptions },
+    use_coords: useCoords,
     use_order: true,
   };
 }
@@ -479,6 +494,21 @@ export function buildNaiPayload(opts: NaiGenerateOptions): Record<string, unknow
     ? mergeUcPresetForModel(userNegative, ucPreset, effectiveModel, userPrompt)
     : mergeUcPreset(userNegative, ucPreset);
   const seed = opts.seed === -1 ? randomSeed() : opts.seed;
+  // 캐릭터 프롬프트 (nais3 payload.ts와 동일):
+  // 켜져 있고 내용이 있는 것만, 모델별 최대 수까지. 위치 지정은 2명 이상일 때만.
+  // 캐릭터 프롬프트도 주석(#)을 제거한다. Medium effort는 캐릭터 UC를 비운다.
+  const maxChars = v5 ? 32 : 6;
+  const activeChars = (opts.characterPrompts ?? [])
+    .map((c) => ({
+      ...c,
+      prompt: removeComments(c.prompt),
+      negativePrompt: medium ? "" : removeComments(c.negativePrompt),
+    }))
+    .filter((c) => c.enabled && c.prompt.trim())
+    .slice(0, maxChars);
+  const useCoords = (opts.useCoords ?? false) && activeChars.length >= 2;
+  const charCenter = (c: (typeof activeChars)[number]): { x: number; y: number } =>
+    useCoords ? (c.center ?? { x: 0.5, y: 0.5 }) : { x: 0.5, y: 0.5 };
   const parameters: Record<string, unknown> = {
     width: opts.width,
     height: opts.height,
@@ -517,9 +547,27 @@ export function buildNaiPayload(opts: NaiGenerateOptions): Record<string, unknow
     });
   }
   if (def.v4) {
-    parameters.v4_prompt = v4PromptBlock(promptWithQuality);
-    parameters.v4_negative_prompt = v4PromptBlock(negative);
-    parameters.characterPrompts = [];
+    parameters.v4_prompt = v4PromptBlock(
+      promptWithQuality,
+      activeChars.map((c) => ({ char_caption: c.prompt, centers: [charCenter(c)] })),
+      useCoords,
+    );
+    parameters.v4_negative_prompt = {
+      caption: {
+        base_caption: negative,
+        char_captions: activeChars.map((c) => ({
+          char_caption: c.negativePrompt,
+          centers: [charCenter(c)],
+        })),
+      },
+    };
+    parameters.use_coords = useCoords;
+    parameters.characterPrompts = activeChars.map((c) => ({
+      prompt: c.prompt,
+      uc: c.negativePrompt,
+      center: charCenter(c),
+      enabled: true,
+    }));
   } else {
     parameters.uc = negative;
   }
