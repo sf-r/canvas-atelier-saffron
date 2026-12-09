@@ -405,6 +405,21 @@ export default function NaiPopup() {
   const refsAllowedNow = referencesAllowed(effModel, Boolean(source?.maskBase64));
   const enabledVibes = vibes.filter((v) => v.enabled);
   const enabledRefs = charRefs.filter((c) => c.enabled);
+
+  /**
+   * NAI 공식 동작: Precise Reference는 High effort가 필요하다.
+   * 캐릭터 참조가 켜진 상태에서 모델이 V5 Full Medium이면 High로 자동 전환한다
+   * (공식 웹은 참조 추가 시 High로 전환하고, 참조가 있으면 Medium 버튼을 비활성화한다).
+   * 참조를 추가·켜는 지점에서 호출한다. 참조가 없거나 이미 High면 아무것도 안 한다.
+   * 참조를 끄면 Medium으로 되돌아가지 않는다 — effort 선택은 사용자가 직접 한다.
+   */
+  function handleCharRefsChange(next: NaiCharRefItem[]) {
+    setCharRefs(next);
+    if (effort !== "medium" || !hasEffortToggle(model)) return;
+    if (!next.some((c) => c.enabled)) return;
+    setEffort("high");
+    setMessage({ text: "캐릭터 참조가 켜져 있어 High Effort로 전환했습니다.", kind: "ok" });
+  }
   const shownSteps = medium ? MEDIUM_EFFORT_FIXED.steps : steps;
   const shownSampler = medium ? MEDIUM_EFFORT_FIXED.sampler : sampler;
   const shownUcPreset: UcPresetIndex = medium ? MEDIUM_EFFORT_FIXED.ucPreset : ucPreset;
@@ -867,13 +882,13 @@ export default function NaiPopup() {
       setMessage({ text: "프롬프트를 입력해 주세요.", kind: "error" });
       return;
     }
-    // V5 인페인트 + 레퍼런스, Medium + 레퍼런스는 함께 쓸 수 없다.
+    // V5 인페인트 + 레퍼런스는 함께 쓸 수 없다 (Medium + 레퍼런스는 High로 자동 전환된다).
     if (enabledRefs.length > 0 && !refsAllowedNow) {
       setMessage({
         text:
           source?.maskBase64 && isV5Model(effModel)
             ? "V5에서는 인페인트와 레퍼런스(Precise Reference)를 함께 쓸 수 없습니다."
-            : "이 모델에서는 레퍼런스를 쓸 수 없습니다 (Medium effort 포함).",
+            : "이 모델에서는 레퍼런스를 쓸 수 없습니다.",
         kind: "error",
       });
       return;
@@ -1608,7 +1623,7 @@ export default function NaiPopup() {
     const baseSeed = seed < 0 ? randomSeed() : seed;
     if (!seedLocked) setSeed(baseSeed);
 
-    // 레퍼런스 제한 — V5 인페인트 + 레퍼런스, Medium + 레퍼런스는 함께 쓸 수 없다.
+    // 레퍼런스 제한 — V5 인페인트 + 레퍼런스는 함께 쓸 수 없다 (Medium + 레퍼런스는 High로 자동 전환된다).
     const usedCastIds = new Set<string>();
     for (const scene of allScenes) {
       for (const castId of Object.keys(scene.reserves)) usedCastIds.add(castId);
@@ -1621,7 +1636,7 @@ export default function NaiPopup() {
         text:
           source?.maskBase64 && isV5Model(effModel)
             ? "V5에서는 인페인트와 레퍼런스(Precise Reference)를 함께 쓸 수 없습니다."
-            : "이 모델에서는 레퍼런스를 쓸 수 없습니다 (Medium effort 포함).",
+            : "이 모델에서는 레퍼런스를 쓸 수 없습니다.",
         kind: "error",
       });
       return null;
@@ -1768,7 +1783,7 @@ export default function NaiPopup() {
         text:
           source?.maskBase64 && isV5Model(effModel)
             ? "V5에서는 인페인트와 레퍼런스(Precise Reference)를 함께 쓸 수 없습니다."
-            : "이 모델에서는 레퍼런스를 쓸 수 없습니다 (Medium effort 포함).",
+            : "이 모델에서는 레퍼런스를 쓸 수 없습니다.",
         kind: "error",
       });
       return;
@@ -2039,32 +2054,46 @@ export default function NaiPopup() {
               <div style={{ fontSize: 12, marginBottom: 4 }}>
                 Effort
                 <div style={{ display: "flex", gap: 4, marginTop: 2 }}>
-                  {(["medium", "high"] as NaiEffort[]).map((level) => (
-                    <button
-                      key={level}
-                      onClick={() => setEffort(level)}
-                      title={
-                        level === "medium"
-                          ? "Medium effort는 steps 14·샘플러·UC Heavy로 고정되고, 사용자 네거티브는 보내지 않으며 CFG Rescale이 없다."
-                          : "High effort (기본 설정 사용)"
-                      }
-                      style={{
-                        flex: 1,
-                        padding: "6px 12px",
-                        borderRadius: 4,
-                        border: effort === level ? "2px solid #333" : "1px solid #bbb",
-                        background: effort === level ? "var(--nai-surface-2)" : "var(--nai-surface)",
-                        cursor: "pointer",
-                      }}
-                    >
-                      {level === "medium" ? "Medium" : "High"}
-                    </button>
-                  ))}
+                  {(["medium", "high"] as NaiEffort[]).map((level) => {
+                    // NAI 공식: 참조가 있으면 Medium을 쓸 수 없다 — 참조를 모두 끄면 다시 쓸 수 있다.
+                    const mediumDisabled = level === "medium" && enabledRefs.length > 0;
+                    return (
+                      <button
+                        key={level}
+                        onClick={() => setEffort(level)}
+                        disabled={mediumDisabled}
+                        title={
+                          mediumDisabled
+                            ? "캐릭터 참조가 켜져 있어 Medium을 쓸 수 없습니다. 참조를 모두 끄면 다시 쓸 수 있습니다."
+                            : level === "medium"
+                              ? "Medium effort는 steps 14·샘플러·UC Heavy로 고정되고, 사용자 네거티브는 보내지 않으며 CFG Rescale이 없다."
+                              : "High effort (기본 설정 사용)"
+                        }
+                        style={{
+                          flex: 1,
+                          padding: "6px 12px",
+                          borderRadius: 4,
+                          border: effort === level ? "2px solid #333" : "1px solid #bbb",
+                          background: effort === level ? "var(--nai-surface-2)" : "var(--nai-surface)",
+                          cursor: mediumDisabled ? "not-allowed" : "pointer",
+                          opacity: mediumDisabled ? 0.5 : 1,
+                        }}
+                      >
+                        {level === "medium" ? "Medium" : "High"}
+                      </button>
+                    );
+                  })}
                 </div>
                 {medium && (
                   <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "4px 0 0" }}>
                     Medium effort는 steps 14·샘플러·UC Heavy로 고정되고, 사용자 네거티브는 보내지
                     않으며 CFG Rescale이 없다. High 설정은 그대로 저장돼 있다.
+                  </p>
+                )}
+                {enabledRefs.length > 0 && (
+                  <p style={{ fontSize: 12, color: "var(--nai-muted)", margin: "4px 0 0" }}>
+                    캐릭터 참조가 켜져 있어 Medium을 쓸 수 없습니다. 참조를 모두 끄면 다시 쓸 수
+                    있습니다.
                   </p>
                 )}
               </div>
@@ -2754,7 +2783,7 @@ export default function NaiPopup() {
         open={refOpen}
         onClose={() => setRefOpen(false)}
         items={charRefs}
-        onChange={setCharRefs}
+        onChange={handleCharRefsChange}
         model={model}
       />
       <NaiMaskEditor
