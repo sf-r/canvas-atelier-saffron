@@ -12,7 +12,7 @@
 // - 바이브 인코딩: encode-vibe 1회당 2 Anlas, 인코딩 캐시 재사용 시 0
 // - 구형 업스케일러는 해상도별 0~7 Anlas였지만 V5 Curated 업스케일러는 고정 1 Anlas
 
-import { effectiveSteps, isMediumEffortModel } from "./nai";
+import { effectiveSteps, isMediumEffortModel, isV5Model } from "./nai";
 
 export type NaiSubscriptionTier = "paper" | "tablet" | "scroll" | "opus";
 
@@ -200,6 +200,23 @@ const CHARREF_COST = 5;
 
 /** V5 Curated 전용 업스케일러는 입력 크기·구독 등급과 무관하게 고정 1 Anlas. */
 export const UPSCALE_ANLAS_COST = 1;
+
+/** Opus 무료 조건 중 어긋난 것 (eX). Opus가 아니면 게이지 조건은 따지지 않는다 */
+export type OpusFreeMiss = "notOpus" | "opusUsage" | "resolution" | "steps";
+
+/** 빈 배열이면 무료 범위 — 생성 비용과 가드 사유가 같은 조건을 쓴다 (nais3 opusFreeMisses와 동일) */
+export function opusFreeMisses(input: AnlasEstimateInput): OpusFreeMiss[] {
+  const px = Math.max(input.width * input.height, 65536);
+  const steps = effectiveSteps(input.model ?? "", input.steps);
+  const isV5 = isV5Model(input.model ?? "");
+  const misses: OpusFreeMiss[] = [];
+  if (!input.isOpus) misses.push("notOpus");
+  // V5는 게이지가 남았다고 확인된 경우만 무료 (조회 실패·소진은 Anlas)
+  else if (isV5 && input.opusUsageExhausted !== false) misses.push("opusUsage");
+  if (px > 1048576) misses.push("resolution");
+  if (steps > 28) misses.push("steps");
+  return misses;
+}
 
 export function estimateAnlas(input: AnlasEstimateInput): AnlasEstimate {
   const px = Math.max(input.width * input.height, 65536);

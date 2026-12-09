@@ -105,6 +105,26 @@ export function normalizeDirectorDimensions(
 }
 
 /**
+ * 디렉터 툴 비용을 계산하는 이미지 비용 입력 — 무료 조건 판정(가드)에도 같은 입력을 쓴다
+ * (nais3 directorAugmentEstimateInput과 동일).
+ */
+export function directorAugmentEstimateInput(
+  method: DirectorAiMethod,
+  width: number,
+  height: number,
+  isOpus: boolean,
+): { width: number; height: number; steps: number; isOpus: boolean; batchCount: number } {
+  const normalized = normalizeDirectorDimensions(width, height);
+  return {
+    width: normalized.width,
+    height: normalized.height,
+    steps: 28,
+    isOpus: method === "bg-removal" ? false : isOpus,
+    batchCount: 1,
+  };
+}
+
+/**
  * augment-image 디렉터 툴 예상 비용 (nais3 directorAugmentCost 그대로).
  * 일반 툴은 Opus 무료 조건이 적용되지만 배경 제거는 예외이며 `기본 비용 × 3 + 5`다.
  */
@@ -114,14 +134,7 @@ export function directorAugmentCost(
   height: number,
   isOpus: boolean,
 ): number {
-  const normalized = normalizeDirectorDimensions(width, height);
-  const estimate = estimateAnlas({
-    width: normalized.width,
-    height: normalized.height,
-    steps: 28,
-    isOpus: method === "bg-removal" ? false : isOpus,
-    batchCount: 1,
-  });
+  const estimate = estimateAnlas(directorAugmentEstimateInput(method, width, height, isOpus));
   return method === "bg-removal" ? estimate.perImage * 3 + 5 : estimate.generation;
 }
 
