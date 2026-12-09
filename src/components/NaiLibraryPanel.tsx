@@ -242,7 +242,7 @@ export default function NaiLibraryPanel({
             height: dims.height,
             image: file,
             thumbnail,
-            metadata: meta ? historyMetadataFromImageMetadata(meta, dims) : null,
+            metadata: meta ? historyMetadataFromImageMetadata(meta, dims, thumbnail) : null,
             folderId: currentFolderId,
           });
           added++;
