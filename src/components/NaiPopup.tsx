@@ -4,7 +4,7 @@
 // 키는 브라우저 로컬에만 두고, 내보내기 JSON에는 절대 들어가지 않는다.
 // 생성 파라미터는 nais3-personal과 동일하다 (src/lib/nai.ts 참고).
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   DEFAULT_NAI_MODEL,
   MEDIUM_EFFORT_FIXED,
@@ -16,6 +16,8 @@ import {
   NaiError,
   UC_PRESET_OPTIONS,
   clearNaiKey,
+  effectiveSteps,
+  encodeNaiVibe,
   fitNaiGenerationResolution,
   generateNaiImage,
   generationDefaultsForModel,
@@ -44,10 +46,32 @@ import type {
   UcPresetIndex,
 } from "../lib/nai";
 import { NAI_TAGS_MESSAGE } from "../lib/nai";
+import { generateNaiImageStream } from "../lib/naiStream";
+import {
+  effectiveGenerationStrength,
+  estimateAnlas,
+  fetchNaiSubscription,
+  formatAnlasEstimate,
+  formatOpusUsageRefill,
+  type NaiSubscriptionInfo,
+} from "../lib/naiAnlas";
+import {
+  NaiGenerationQueue,
+  planNaiQueueJobs,
+  type NaiQueueItem,
+  type NaiQueueJob,
+} from "../lib/naiQueue";
+import {
+  addNaiHistoryItem,
+  makeNaiThumbnail,
+  type NaiHistoryMetadata,
+  type NaiHistoryRecord,
+} from "../lib/naiHistory";
+import NaiHistoryPanel from "./NaiHistoryPanel";
 import {
   countNaiTokens,
-  fillSlotsRandom,
-  findMissingSlots,
+  countSlotCombinations,
+  findSlotDefinitions,
   fragmentSource,
   loadActivePresetId,
   loadCharacters,
@@ -86,6 +110,7 @@ import type {
 import { PromptPresetBar, SplitPromptFields, SyntaxHelp, TokenBadge } from "./NaiPromptBar";
 import { CharacterOverlay, FragmentOverlay, SlotDialog } from "./NaiPromptOverlays";
 import {
+  bytesToBase64,
   loadCharRefs,
   loadVibes,
   readImageFile,
@@ -109,7 +134,7 @@ import { imageDimensions } from "../lib/director";
 import DirectorTools from "./DirectorTools";
 import FormatConverter from "./FormatConverter";
 
-type NaiTab = "generate" | "director" | "convert";
+type NaiTab = "generate" | "director" | "convert" | "history";
 
 function promptToTags(prompt: string): string[] {
   return prompt
@@ -188,6 +213,34 @@ export default function NaiPopup() {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ text: string; kind: "ok" | "error" } | null>(null);
   const [saveFolder] = useState(() => loadSettings().imageSaveFolder);
+  // 생성 큐 + 스트리밍 진행 (nais3 generation-store와 같은 역할 — 팝업 로컬).
+  const [queueItems, setQueueItems] = useState<NaiQueueItem[]>([]);
+  const [progress, setProgress] = useState<{ stepIx: number; totalSteps: number } | null>(null);
+  const [previewPng, setPreviewPng] = useState<string | null>(null);
+  const [genStartAt, setGenStartAt] = useState<number | null>(null);
+  const [avgDurationMs, setAvgDurationMs] = useState<number | null>(() => {
+    try {
+      const v = Number(localStorage.getItem("canvas-atelier-nai-gen-avg-ms"));
+      return Number.isFinite(v) && v > 0 ? v : null;
+    } catch {
+      return null;
+    }
+  });
+  // 스트리밍 미리보기 (nais3 gen_streaming 설정과 동일 — 기본 켜짐, 끄면 ZIP으로 받는다).
+  const [streamingEnabled, setStreamingEnabled] = useState(() => {
+    try {
+      return localStorage.getItem("canvas-atelier-nai-streaming") !== "0";
+    } catch {
+      return true;
+    }
+  });
+  // 구독 정보 (Anlas 잔액·tier·Opus 게이지) — 키가 있을 때만 불러온다.
+  const [subscription, setSubscription] = useState<NaiSubscriptionInfo | null>(null);
+  const [subLoading, setSubLoading] = useState(false);
+  const [subError, setSubError] = useState<string | null>(null);
+  const [historyRefresh, setHistoryRefresh] = useState(0);
+  const queueRef = useRef<NaiGenerationQueue | null>(null);
+  const genStartRef = useRef<number | null>(null);
 
   useEffect(() => {
     const stored = loadStoredNaiKey();
@@ -322,6 +375,100 @@ export default function NaiPopup() {
   const shownSteps = medium ? MEDIUM_EFFORT_FIXED.steps : steps;
   const shownSampler = medium ? MEDIUM_EFFORT_FIXED.sampler : sampler;
   const shownUcPreset: UcPresetIndex = medium ? MEDIUM_EFFORT_FIXED.ucPreset : ucPreset;
+
+  /** 구독 정보 새로고침 — Anlas 잔액·tier·Opus 게이지. 키가 없으면 비운다. */
+  async function refreshSubscription() {
+    const key = getActiveNaiKey();
+    if (!key) {
+      setSubscription(null);
+      setSubError(null);
+      return;
+    }
+    setSubLoading(true);
+    try {
+      const info = await fetchNaiSubscription(key);
+      setSubscription(info);
+      setSubError(null);
+    } catch (e) {
+      setSubscription(null);
+      setSubError(e instanceof Error ? e.message : "구독 정보를 불러오지 못했다.");
+    } finally {
+      setSubLoading(false);
+    }
+  }
+
+  // 팝업 열 때 구독 정보를 한 번 불러온다.
+  useEffect(() => {
+    void refreshSubscription();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ETA 표시용 1초 틱 (생성 중일 때만).
+  const [nowTick, setNowTick] = useState(0);
+  useEffect(() => {
+    if (!busy) return;
+    const id = setInterval(() => setNowTick((n) => n + 1), 1000);
+    return () => clearInterval(id);
+  }, [busy]);
+
+  // 남은 시간 (nais3 preview-pane Eta와 동일 — 이전 기록 평균 기준).
+  const etaText = (() => {
+    void nowTick;
+    if (!busy || !genStartAt || !avgDurationMs) return null;
+    const remaining = Math.max(0, avgDurationMs - (Date.now() - genStartAt));
+    const sec = Math.ceil(remaining / 1000);
+    return sec > 0 ? `약 ${sec}초 남음` : "거의 다 됐다";
+  })();
+
+  // 이번 배치의 예상 장수 (슬롯 조합 × 장수). Anlas 예상 비용에 쓴다.
+  const plannedJobCount = useMemo(() => {
+    try {
+      const texts = [
+        effectivePrompt,
+        negativePrompt,
+        ...characters.flatMap((c) => [c.prompt, c.negativePrompt]),
+      ];
+      const { slots: defs } = findSlotDefinitions(texts, slotLineSource(slots));
+      return Math.max(1, countSlotCombinations(defs)) * Math.max(1, count);
+    } catch {
+      return Math.max(1, count);
+    }
+  }, [effectivePrompt, negativePrompt, characters, slots, count]);
+
+  // Anlas 예상 비용 (nais3 estimateAnlas와 동일 계산식).
+  const anlasEstimate = useMemo(
+    () =>
+      estimateAnlas({
+        model: effModel,
+        width,
+        height,
+        steps: effectiveSteps(effModel, shownSteps),
+        strength: effectiveGenerationStrength(
+          Boolean(source),
+          Boolean(source?.maskBase64),
+          i2iStrength,
+        ),
+        charRefCount: enabledRefs.length,
+        isOpus: subscription?.tier === "opus",
+        batchCount: plannedJobCount,
+        unencodedVibes: enabledVibes.filter((v) => !vibeEncodingFor(v, model)).length,
+        vibeCount: enabledVibes.length,
+        opusUsageExhausted: subscription?.usage?.isNegative,
+      }),
+    [
+      effModel,
+      width,
+      height,
+      shownSteps,
+      source,
+      i2iStrength,
+      enabledRefs.length,
+      subscription,
+      plannedJobCount,
+      enabledVibes,
+      model,
+    ],
+  );
 
   /** 모델 변경 시 nais3와 같은 모델별 기본값을 자동 적용한다 (V5 23/7, V4계 28/5). */
   function handleModelChange(id: NaiModelId) {
@@ -610,25 +757,74 @@ export default function NaiPopup() {
     setMessage({ text: "마스크를 그렸다. 인페인트 모드로 바뀐다.", kind: "ok" });
   }
 
+  /** 한 장이 완성될 때마다 기록에 남긴다 (썸네일 + 메타데이터). */
+  async function recordHistory(
+    image: NaiGeneratedImage,
+    job: NaiQueueJob,
+    kind: "t2i" | "i2i" | "inpaint",
+    metadata: NaiHistoryMetadata,
+  ) {
+    try {
+      const thumbnail = await makeNaiThumbnail(image.dataUrl);
+      await addNaiHistoryItem({
+        kind,
+        seed: job.seed,
+        filename: image.filename,
+        width: metadata.width,
+        height: metadata.height,
+        thumbnail,
+        metadata,
+      });
+      setHistoryRefresh((n) => n + 1);
+    } catch {
+      // 기록 저장 실패는 생성을 막지 않는다.
+    }
+  }
+
+  /** 큐 취소 — 대기 중인 항목은 바로 취소하고, 생성 중인 항목은 중단한다 (nais3 cancelAll과 동일). */
+  function handleCancelGenerate() {
+    queueRef.current?.cancelAll();
+    setMessage({ text: "취소했다. 남은 항목은 만들지 않는다.", kind: "ok" });
+  }
+
+  /** 기록 불러오기 — 프롬프트·파라미터·시드를 생성 폼에 채운다 (nais3 기록 클릭과 동일). */
+  function applyHistoryRecord(record: NaiHistoryRecord) {
+    const m = record.metadata;
+    setModel(m.model);
+    setWidth(m.width);
+    setHeight(m.height);
+    setSteps(m.steps);
+    setScale(m.scale);
+    setSampler(m.sampler);
+    setUcPreset(m.ucPreset);
+    setQualityToggle(m.qualityToggle);
+    setCfgRescale(m.cfgRescale);
+    setNoiseSchedule(m.noiseSchedule);
+    setVariety(m.variety);
+    setTransparentBackground(m.transparentBackground);
+    setEffort(m.effort);
+    setPrompt(m.prompt);
+    setNegativePrompt(m.negativePrompt);
+    setPromptParts(splitPromptForPreset(m.prompt));
+    setCharacters(
+      m.characterPrompts.map((c, i) => ({
+        ...c,
+        id: `char-${Date.now()}-${i}`,
+        name: `캐릭터 ${i + 1}`,
+      })),
+    );
+    setUseCoords(m.useCoords);
+    if (m.sourceStrength !== undefined) setI2iStrength(m.sourceStrength);
+    if (m.sourceNoise !== undefined) setI2iNoise(m.sourceNoise);
+    setSeed(record.seed);
+    setTab("generate");
+    setMessage({ text: `기록(${record.filename})의 설정을 불러왔다.`, kind: "ok" });
+  }
+
   async function handleGenerate() {
     const basePrompt = splitEnabled ? mergePromptParts(promptParts) : prompt;
     if (!basePrompt.trim()) {
       setMessage({ text: "프롬프트를 입력해 주세요.", kind: "error" });
-      return;
-    }
-    // 슬롯: 값이 없는 슬롯이 있으면 중단 (nais3 assertNoMissingSlots와 동일).
-    const slotSrc = slotLineSource(slots);
-    const allTexts = [
-      basePrompt,
-      negativePrompt,
-      ...characters.flatMap((c) => [c.prompt, c.negativePrompt]),
-    ];
-    const missing = [...new Set(allTexts.flatMap((t) => findMissingSlots(t, slotSrc)))];
-    if (missing.length > 0) {
-      setMessage({
-        text: `슬롯 ${missing.map((n) => `"${n}"`).join(", ")}에 체크된 항목이 없습니다. 슬롯 목록에서 만들거나 항목을 체크하세요.`,
-        kind: "error",
-      });
       return;
     }
     // V5 인페인트 + 레퍼런스, Medium + 레퍼런스는 함께 쓸 수 없다.
@@ -642,37 +838,206 @@ export default function NaiPopup() {
       });
       return;
     }
+    // 호출 직전 키를 확정한다 ("매번 입력" 방식도 이 호출에서는 쓴다).
+    saveNaiKey(apiKey, keyMode);
+    // 시드 확정 — 잠금이 풀려 있으면 이번 배치 시드를 그대로 남긴다 (다음 생성은 새 랜덤 시드).
+    const baseSeed = seed < 0 ? randomSeed() : seed;
+    if (!seedLocked) setSeed(baseSeed);
+    // 슬롯 조합 × 장수 계획 (nais3 planSlotQueue와 동일). 값이 없는 슬롯이면 여기서 중단.
+    let jobs: NaiQueueJob[];
+    try {
+      const planned = planNaiQueueJobs(
+        {
+          prompt: basePrompt,
+          negativePrompt,
+          characterPrompts: characters.map((c) => ({
+            prompt: c.prompt,
+            negativePrompt: c.negativePrompt,
+            enabled: c.enabled,
+            center: c.center,
+          })),
+        },
+        count,
+        baseSeed,
+        slotLineSource(slots),
+      );
+      jobs = planned.jobs;
+      if (planned.slotComboCount > 1) {
+        setMessage({
+          text: `슬롯 조합 ${planned.slotComboCount}개 × ${count}장 = ${jobs.length}장을 큐에 넣는다.`,
+          kind: "ok",
+        });
+      }
+    } catch (e) {
+      if (e instanceof NaiError) {
+        setMessage({ text: e.message, kind: "error" });
+        return;
+      }
+      throw e;
+    }
+
+    // 바이브 인코딩 — 미인코딩 건만 한 번에 (2 Anlas씩). 큐가 돌기 전에 끝내면
+    // 장마다 다시 인코딩하지 않는다 (nais3 prepareVibes의 캐시와 같은 효과).
+    const fragSrc = fragmentSource(fragments);
+    let vibesForGenerate = enabledVibes.map((v) => ({
+      strength: v.strength,
+      encodedVibeBase64: vibeEncodingFor(v, model) ?? undefined,
+      imageBase64: v.imageBase64,
+      informationExtracted: v.infoExtracted,
+    }));
+    try {
+      for (let i = 0; i < vibesForGenerate.length; i++) {
+        const v = vibesForGenerate[i];
+        if (v.encodedVibeBase64 || !v.imageBase64) continue;
+        const encoded = await encodeNaiVibe(
+          getActiveNaiKey(),
+          v.imageBase64,
+          v.informationExtracted ?? 0.7,
+          model,
+        );
+        vibesForGenerate = vibesForGenerate.map((x, j) => (j === i ? { ...x, encodedVibeBase64: encoded } : x));
+        const target = enabledVibes[i];
+        if (target) {
+          setVibes((current) => {
+            const next = current.map((x) =>
+              x.id === target.id ? withVibeEncoding(x, model, encoded) : x,
+            );
+            saveVibes(next);
+            return next;
+          });
+        }
+      }
+    } catch (e) {
+      if (e instanceof NaiError) {
+        setMessage({ text: e.message, kind: "error" });
+        return;
+      }
+      throw e;
+    }
+
+    const refsForGenerate = enabledRefs.map((c) => ({
+      referenceType: c.refType,
+      strength: c.strength,
+      fidelity: c.fidelity,
+      imageBase64: c.imageBase64,
+      preferSameOutfit: c.preferSameOutfit,
+      v5Strength: c.v5Strength,
+    }));
+    const sourceForGenerate = source
+      ? {
+          imageBase64: source.imageBase64,
+          maskBase64: source.maskBase64,
+          strength: i2iStrength,
+          noise: i2iNoise,
+        }
+      : null;
+    const kind: "t2i" | "i2i" | "inpaint" = source?.maskBase64
+      ? "inpaint"
+      : source
+        ? "i2i"
+        : "t2i";
+    const totalSteps = effectiveSteps(effModel, shownSteps);
+
     setBusy(true);
     setMessage(null);
     setResults([]);
-    try {
-      // 호출 직전 키를 확정한다 ("매번 입력" 방식도 이 호출에서는 쓴다).
-      saveNaiKey(apiKey, keyMode);
-      // 프롬프트 처리 순서 (nais3와 동일): 슬롯 채우기 → 주석 제거 → 와일드카드.
-      resetSequentialCounters();
-      const fragSrc = fragmentSource(fragments);
+    setPreviewPng(null);
+    setProgress(null);
+    setGenStartAt(Date.now());
+    genStartRef.current = Date.now();
+    // 와일드카드 순차 카운터는 배치 시작 때 한 번만 초기화 — 장마다 다른 결과가 나온다 (nais3와 동일).
+    resetSequentialCounters();
+
+    // 이번 배치의 첫 완성작을 Director용 현재 이미지로 쓴다 (기존 동작과 동일).
+    let firstImageSet = false;
+    const queue = new NaiGenerationQueue({
+      onChange: (items) => setQueueItems(items),
+      onItemDone: (item, image) => {
+        setResults((prev) => [...prev, image]);
+        if (!firstImageSet) {
+          firstImageSet = true;
+          void imageDimensions(image.dataUrl).then((dims) => {
+            setCurrentImage({
+              dataUrl: image.dataUrl,
+              base64: image.dataUrl.replace(/^data:[^,]+,/, ""),
+              width: dims.width,
+              height: dims.height,
+              name: image.filename,
+            });
+          });
+        }
+        // 평균 소요 시간(EMA) 갱신 — 다음 생성의 ETA에 쓴다 (nais3와 동일).
+        const started = genStartRef.current;
+        if (started) {
+          const d = Date.now() - started;
+          if (d > 500 && d < 600000) {
+            setAvgDurationMs((prev) => {
+              const next = prev == null ? d : Math.round(prev * 0.7 + d * 0.3);
+              try {
+                localStorage.setItem("canvas-atelier-nai-gen-avg-ms", String(next));
+              } catch {
+                // 무시한다.
+              }
+              return next;
+            });
+          }
+        }
+        // 기록에는 슬롯이 채워진 실제 프롬프트를 남긴다 (불러오면 그대로 재현된다).
+        const doneJob = queue.jobFor(item.id);
+        const metadata: NaiHistoryMetadata = {
+          prompt: doneJob.prompt,
+          negativePrompt: doneJob.negativePrompt,
+          model,
+          width,
+          height,
+          steps,
+          scale,
+          sampler,
+          ucPreset,
+          qualityToggle,
+          cfgRescale,
+          noiseSchedule,
+          variety,
+          transparentBackground,
+          effort,
+          characterPrompts: doneJob.characterPrompts,
+          useCoords,
+          ...(sourceForGenerate
+            ? { sourceStrength: sourceForGenerate.strength, sourceNoise: sourceForGenerate.noise }
+            : {}),
+        };
+        void recordHistory(image, doneJob, kind, metadata);
+      },
+      onItemFailed: (item, error) => {
+        setMessage({ text: `시드 ${item.seed} 생성 실패: ${error}`, kind: "error" });
+      },
+    });
+    queueRef.current = queue;
+    const created = queue.enqueue(jobs);
+
+    // 장마다 실행할 생성 — 와일드카드는 장마다 치환한다 (nais3 preprocessRequest와 동일).
+    const generateOne = async (
+      job: NaiQueueJob,
+      signal: AbortSignal,
+      onProgress: (stepIx: number, totalSteps: number, previewDataUrl?: string) => void,
+    ): Promise<NaiGeneratedImage> => {
+      // 장 시작 시각 — ETA와 평균 소요 시간에 쓴다 (nais3 genStartAt과 동일).
+      genStartRef.current = Date.now();
+      setGenStartAt(Date.now());
       const processText = (text: string) =>
-        processWildcards(removeComments(fillSlotsRandom(text, slotSrc)), fragSrc);
-      const finalPrompt = processText(basePrompt);
-      const finalNegative = processText(negativePrompt);
-      const finalChars = characters.map((c) => ({
-        prompt: processText(c.prompt),
-        negativePrompt: processText(c.negativePrompt),
-        enabled: c.enabled,
-        center: c.center,
-      }));
-      const images = await generateNaiImage({
+        processWildcards(removeComments(text), fragSrc);
+      const opts = {
         apiKey: getActiveNaiKey(),
         model,
-        prompt: finalPrompt,
-        negativePrompt: finalNegative,
+        prompt: processText(job.prompt),
+        negativePrompt: processText(job.negativePrompt),
         width,
         height,
         steps,
         scale,
-        seed,
+        seed: job.seed,
         sampler,
-        count,
+        count: 1,
         ucPreset,
         qualityToggle,
         cfgRescale,
@@ -680,70 +1045,59 @@ export default function NaiPopup() {
         variety,
         transparentBackground,
         effort,
-        characterPrompts: finalChars,
+        characterPrompts: job.characterPrompts.map((c) => ({
+          ...c,
+          prompt: processText(c.prompt),
+          negativePrompt: processText(c.negativePrompt),
+        })),
         useCoords,
-        // 바이브 — 인코딩된 건 쓰고, 안 된 건 이미지+정보량으로 인코딩한다.
-        // 인코딩 모델은 기본 모델이다 (캐시 키도 기본 모델).
-        vibes: enabledVibes.map((v) => ({
-          strength: v.strength,
-          encodedVibeBase64: vibeEncodingFor(v, model) ?? undefined,
-          imageBase64: v.imageBase64,
-          informationExtracted: v.infoExtracted,
-        })),
-        characterReferences: enabledRefs.map((c) => ({
-          referenceType: c.refType,
-          strength: c.strength,
-          fidelity: c.fidelity,
-          imageBase64: c.imageBase64,
-          preferSameOutfit: c.preferSameOutfit,
-          v5Strength: c.v5Strength,
-        })),
-        source: source
-          ? {
-              imageBase64: source.imageBase64,
-              maskBase64: source.maskBase64,
-              strength: i2iStrength,
-              noise: i2iNoise,
-            }
-          : null,
-        // 인코딩이 끝나면 캐시에 넣는다 (다음 생성부터는 Anlas를 안 쓴다).
-        onVibeEncoded: (index, encoded) => {
-          setVibes((current) => {
-            const target = enabledVibes[index];
-            if (!target) return current;
-            const next = current.map((v) =>
-              v.id === target.id ? withVibeEncoding(v, model, encoded) : v,
-            );
-            saveVibes(next);
-            return next;
-          });
-        },
-      });
-      setResults(images);
-      setMessage({ text: `${images.length}장을 만들었다.`, kind: "ok" });
-      // 잠금이 풀려 있으면 쓴 시드를 그대로 남긴다 (다음 생성은 새 랜덤 시드).
-      // 잠겨 있으면 고정 시드를 그대로 둔다 (nais3와 동일).
-      if (!seedLocked && images.length > 0) setSeed(images[0].seed);
-      if (images.length > 0) {
-        const dims = await imageDimensions(images[0].dataUrl);
-        setCurrentImage({
-          dataUrl: images[0].dataUrl,
-          base64: images[0].dataUrl.replace(/^data:[^,]+,/, ""),
-          width: dims.width,
-          height: dims.height,
-          name: images[0].filename,
+        vibes: vibesForGenerate,
+        characterReferences: refsForGenerate,
+        source: sourceForGenerate,
+      };
+      if (streamingEnabled) {
+        return generateNaiImageStream(opts, {
+          signal,
+          onProgress: (stepIx, preview) => {
+            const previewDataUrl = preview
+              ? `data:image/png;base64,${bytesToBase64(preview)}`
+              : undefined;
+            onProgress(stepIx, totalSteps, previewDataUrl);
+          },
         });
       }
-    } catch (e) {
-      if (e instanceof NaiError) {
-        setMessage({ text: e.message, kind: "error" });
-      } else {
-        setMessage({ text: "알 수 없는 오류가 났다. 다시 시도해 주세요.", kind: "error" });
+      const images = await generateNaiImage(opts);
+      if (images.length === 0) throw new NaiError("empty", "NovelAI 응답에 이미지가 없었다.");
+      return images[0];
+    };
+
+    try {
+      await queue.run(generateOne, (stepIx, total, previewDataUrl) => {
+        setProgress({ stepIx, totalSteps: total });
+        if (previewDataUrl) setPreviewPng(previewDataUrl);
+      });
+      const done = created.filter((i) => i.state === "done").length;
+      const failed = created.filter((i) => i.state === "failed").length;
+      const cancelled = created.filter((i) => i.state === "cancelled").length;
+      if (done > 0) {
+        setMessage({
+          text: `${done}장을 만들었다.${failed > 0 ? ` 실패 ${failed}장.` : ""}${cancelled > 0 ? ` 취소 ${cancelled}장.` : ""}`,
+          kind: "ok",
+        });
+      } else if (failed > 0) {
+        setMessage({ text: `${failed}장 생성에 실패했다.`, kind: "error" });
       }
     } finally {
       setBusy(false);
+      setProgress(null);
+      setPreviewPng(null);
+      setGenStartAt(null);
+      genStartRef.current = null;
+      queueRef.current = null;
+      void refreshSubscription();
     }
   }
+
 
   async function handleSaveAll() {
     if (results.length === 0) return;
@@ -858,6 +1212,7 @@ export default function NaiPopup() {
             ["generate", "이미지 생성"],
             ["director", "Director 도구"],
             ["convert", "포맷 변환"],
+            ["history", "기록"],
           ] as [NaiTab, string][]
         ).map(([id, label]) => (
           <button
@@ -934,7 +1289,20 @@ export default function NaiPopup() {
               <button onClick={handleClearKey} disabled={!keySaved && !apiKey}>
                 키 지우기
               </button>
+              <button onClick={() => void refreshSubscription()} disabled={subLoading}>
+                구독 새로고침
+              </button>
             </div>
+            <p style={{ fontSize: 12, color: "#666", margin: "4px 0 12px" }}>
+              구독:{" "}
+              {subLoading
+                ? "불러오는 중..."
+                : subscription
+                  ? `${subscription.tier} · Anlas ${subscription.anlasFixed + subscription.anlasPurchased}${subscription.usage ? ` · Opus 게이지 ${Math.max(0, Math.round(subscription.usage.percent))}%${subscription.usage.isNegative ? " (바닥남 — V5는 Anlas로)" : ""} · ${formatOpusUsageRefill(subscription.usage)}` : ""}${subscription.expired ? " · 만료됨" : ""}`
+                  : subError
+                    ? "구독 정보를 불러오지 못했다. 웹 브라우저에서는 NovelAI 직접 호출이 막혀 있을 수 있다 (exe에서는 된다)."
+                    : "키를 저장하면 구독 정보(Anlas 잔액·Opus 게이지)를 불러온다."}
+            </p>
             <p style={{ fontSize: 12, color: "#666", margin: "4px 0 12px" }}>
               주의: NovelAI는 브라우저 직접 호출(CORS)을 허용하지 않아서, 웹 브라우저에서는 생성이
               막힐 수 있다. 막히면 안내가 뜬다. 저장 폴더:{" "}
@@ -1431,9 +1799,103 @@ export default function NaiPopup() {
                 />
               </label>
             </div>
+            <div style={{ fontSize: 12, color: "#666", marginTop: 8 }}>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={streamingEnabled}
+                  onChange={(e) => {
+                    setStreamingEnabled(e.target.checked);
+                    try {
+                      localStorage.setItem(
+                        "canvas-atelier-nai-streaming",
+                        e.target.checked ? "1" : "0",
+                      );
+                    } catch {
+                      // 무시한다.
+                    }
+                  }}
+                />{" "}
+                스트리밍 미리보기 (생성 중 진행률·이미지 표시, 끄면 완성 후 한 번에 받는다)
+              </label>
+              <p style={{ margin: "4px 0" }}>
+                {formatAnlasEstimate(anlasEstimate, plannedJobCount)}
+                {plannedJobCount > 1 ? ` · ${plannedJobCount}장` : ""}
+                {subscription
+                  ? ""
+                  : " · 구독 정보를 불러오면 Opus 무료 여부가 반영된다"}
+              </p>
+            </div>
             <button onClick={handleGenerate} disabled={busy} style={{ marginTop: 8 }}>
               {busy ? "생성 중..." : source?.maskBase64 ? "인페인트 생성" : source ? "img2img 생성" : "이미지 생성"}
             </button>
+
+            {(busy || queueItems.length > 0) && (
+              <div
+                style={{
+                  marginTop: 12,
+                  border: "1px solid #ccc",
+                  borderRadius: 4,
+                  padding: 8,
+                }}
+              >
+                {progress ? (
+                  <div>
+                    <div
+                      style={{ height: 6, background: "#eee", borderRadius: 3, overflow: "hidden" }}
+                    >
+                      <div
+                        style={{
+                          height: "100%",
+                          width: `${Math.min(100, Math.round((progress.stepIx / Math.max(1, progress.totalSteps)) * 100))}%`,
+                          background: "#333",
+                          borderRadius: 3,
+                        }}
+                      />
+                    </div>
+                    <p style={{ fontSize: 12, color: "#666", margin: "4px 0" }}>
+                      {progress.stepIx}/{progress.totalSteps} 스텝
+                      {etaText ? ` · ${etaText}` : ""}
+                    </p>
+                  </div>
+                ) : busy ? (
+                  <p style={{ fontSize: 12, color: "#666", margin: "4px 0" }}>
+                    준비 중... (바이브 인코딩·연결)
+                  </p>
+                ) : null}
+                {previewPng && (
+                  <img
+                    src={previewPng}
+                    alt="생성 중 미리보기"
+                    style={{ width: 220, display: "block", marginTop: 8 }}
+                  />
+                )}
+                {queueItems.length > 0 && (
+                  <ul style={{ fontSize: 12, margin: "8px 0", paddingLeft: 18 }}>
+                    {queueItems.map((item) => (
+                      <li key={item.id}>
+                        시드 {item.seed}
+                        {item.slotLabel ? ` · ${item.slotLabel}` : ""} —{" "}
+                        {item.state === "pending"
+                          ? "대기 중"
+                          : item.state === "generating"
+                            ? "생성 중"
+                            : item.state === "done"
+                              ? "완료"
+                              : item.state === "failed"
+                                ? "실패"
+                                : "취소됨"}
+                        {item.retrying ? " (재시도 대기 중)" : ""}
+                        {item.error ? `: ${item.error}` : ""}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {queueItems.some(
+                  (i) => i.state === "pending" || i.state === "generating",
+                ) && <button onClick={handleCancelGenerate}>취소</button>}
+              </div>
+            )}
 
             {results.length > 0 && (
               <div style={{ marginTop: 12 }}>
@@ -1480,6 +1942,10 @@ export default function NaiPopup() {
         )}
 
         {tab === "convert" && <FormatConverter image={currentImage} saveFolder={saveFolder} />}
+
+        {tab === "history" && (
+          <NaiHistoryPanel refreshSignal={historyRefresh} onLoad={applyHistoryRecord} />
+        )}
       </div>
 
       <CharacterOverlay

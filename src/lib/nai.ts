@@ -78,6 +78,8 @@ export const DEFAULT_NAI_MODEL: NaiModelId = "nai-diffusion-4-5-full";
 
 export const NAI_GENERATE_URL = "https://image.novelai.net/ai/generate-image";
 export const NAI_ENCODE_VIBE_URL = "https://image.novelai.net/ai/encode-vibe";
+/** 스트리밍 생성 — msgpack 프레임으로 진행 미리보기를 준다 (nais3 stream.ts와 동일). */
+export const NAI_GENERATE_STREAM_URL = "https://image.novelai.net/ai/generate-image-stream";
 
 /** NAI 팝업 창이 캔버스 창으로 이미지 노드 태그를 보낼 때 쓰는 postMessage 타입. */
 export const NAI_TAGS_MESSAGE = "canvas-atelier-nai-image-tags";
@@ -531,13 +533,25 @@ export type NaiErrorKind = "config" | "network" | "http" | "empty";
 export class NaiError extends Error {
   kind: NaiErrorKind;
   status?: number;
+  /** 서버가 준 Retry-After (ms). 전이성 오류 재시도 대기에 쓴다 (nais3와 동일). */
+  retryAfterMs?: number;
 
-  constructor(kind: NaiErrorKind, message: string, status?: number) {
+  constructor(kind: NaiErrorKind, message: string, status?: number, retryAfterMs?: number) {
     super(message);
     this.name = "NaiError";
     this.kind = kind;
     this.status = status;
+    this.retryAfterMs = retryAfterMs;
   }
+}
+
+/** Retry-After 헤더(초)를 ms로 바꾼다. 없거나 이상하면 0. */
+export function parseRetryAfterMs(res: Response): number {
+  const raw = res.headers.get("retry-after");
+  if (!raw) return 0;
+  const seconds = Number(raw);
+  if (!Number.isFinite(seconds) || seconds < 0) return 0;
+  return Math.round(seconds * 1000);
 }
 
 /**
@@ -890,7 +904,23 @@ export async function encodeNaiVibe(
   return bytesToBase64(new Uint8Array(await res.arrayBuffer()));
 }
 
-export async function generateNaiImage(opts: NaiGenerateOptions): Promise<NaiGeneratedImage[]> {
+export interface NaiPreparedRequest {
+  body: BodyInit;
+  headers: Record<string, string>;
+  seed: number;
+  effectiveModel: string;
+}
+
+/**
+ * 생성 요청 준비 — 바이브 인코딩·레퍼런스 준비·마스크 정규화·페이로드·본문까지.
+ * generateNaiImage(ZIP)와 generateNaiImageStream(스트리밍)이 공유한다.
+ * stream=true면 n_samples를 1로 고정하고 parameters.stream="msgpack"을 붙인다
+ * (nais3 payload.ts: 스트리밍 시 stream: "msgpack", n_samples: 1).
+ */
+export async function prepareNaiRequest(
+  opts: NaiGenerateOptions,
+  stream: boolean,
+): Promise<NaiPreparedRequest> {
   const apiKey = opts.apiKey.trim();
   if (!apiKey) {
     throw new NaiError("config", "NAI API 키(토큰)를 입력해 주세요.");
@@ -999,10 +1029,11 @@ export async function generateNaiImage(opts: NaiGenerateOptions): Promise<NaiGen
     source,
   });
   const seed = (payload.parameters as Record<string, unknown>).seed as number;
-
-  const controller = new AbortController();
-  const timeoutMs = opts.timeoutMs ?? 180000;
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  if (stream) {
+    // 스트리밍은 장당 1장씩, msgpack 프레임을 달라고 한다 (nais3와 동일).
+    (payload.parameters as Record<string, unknown>).stream = "msgpack";
+    (payload.parameters as Record<string, unknown>).n_samples = 1;
+  }
   const payloadJson = JSON.stringify(payload);
   let body: BodyInit = payloadJson;
   const headers: Record<string, string> = { Authorization: `Bearer ${apiKey}` };
@@ -1018,6 +1049,15 @@ export async function generateNaiImage(opts: NaiGenerateOptions): Promise<NaiGen
   } else {
     headers["Content-Type"] = "application/json";
   }
+  return { body, headers, seed, effectiveModel };
+}
+
+export async function generateNaiImage(opts: NaiGenerateOptions): Promise<NaiGeneratedImage[]> {
+  const { body, headers, seed } = await prepareNaiRequest(opts, false);
+
+  const controller = new AbortController();
+  const timeoutMs = opts.timeoutMs ?? 180000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   let res: Response;
   try {
     res = await fetch(NAI_GENERATE_URL, {
@@ -1048,6 +1088,7 @@ export async function generateNaiImage(opts: NaiGenerateOptions): Promise<NaiGen
       "http",
       `NovelAI 오류 (HTTP ${res.status})${detail ? `: ${detail}` : ". 토큰과 모델명을 확인해 주세요."}`,
       res.status,
+      parseRetryAfterMs(res),
     );
   }
 
