@@ -150,17 +150,18 @@ export default function AiPanel(props: AiPanelProps) {
       setMessage({ text: "AI에게 할 일을 적어 주세요 (예: 초안 써줘, 다듬어줘, 압축해줘).", kind: "error" });
       return;
     }
-    if (!targetText.trim()) {
-      setMessage({ text: "작업 대상이 비어 있다. 노드를 선택하거나 공통 패널/직접 입력에 내용을 넣어 주세요.", kind: "error" });
-      return;
-    }
     setBusy(true);
     setMessage(null);
     setResult("");
     try {
       const text = await runAi(buildAiPrompt(targetLabel, targetText, instruction));
       setResult(text);
-      setMessage({ text: "AI 결과를 받았다.", kind: "ok" });
+      setMessage({
+        text: targetText.trim()
+          ? "AI 결과를 받았다."
+          : "AI 결과를 받았다. (대상이 비어 있어서 할 일만 보고 썼다.)",
+        kind: "ok",
+      });
     } catch (e) {
       if (e instanceof AiError) {
         setMessage({ text: e.message, kind: "error" });
@@ -209,7 +210,7 @@ export default function AiPanel(props: AiPanelProps) {
     onApplyToCommon(commonField, result);
   }
 
-  const canSend = !busy && !!instruction.trim() && !!targetText.trim();
+  const canSend = !busy && !!instruction.trim();
 
   return (
     <div style={{ borderTop: "1px solid #ccc", padding: 12 }}>
@@ -364,6 +365,9 @@ export default function AiPanel(props: AiPanelProps) {
           대상: {targetLabel} ({targetText.length}자)
         </p>
       )}
+      <p style={{ fontSize: 12, color: "#666", margin: "4px 0" }}>
+        대상이 비어 있어도 할 일만 적으면 보낼 수 있다.
+      </p>
 
       <label style={{ display: "block", fontSize: 12, marginTop: 8 }}>
         AI에게 할 일 (초안 쓰기, 다듬기, 압축 등 무엇이든)
