@@ -2,16 +2,38 @@
 // 썸네일 격자, 클릭하면 메타데이터를 생성 폼에 불러온다.
 // 호버 삭제(기록만 삭제, 파일은 그대로), 모두 지우기.
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   clearNaiHistory,
   deleteNaiHistoryItem,
   listNaiHistory,
   type NaiHistoryRecord,
 } from "../lib/naiHistory";
+import {
+  cleanSearchFilter,
+  computeSearchFacets,
+  hasActiveSearchFilter,
+  matchesHistoryFilter,
+  searchDocumentFromHistory,
+  type NaiImageSearchFilter,
+} from "../lib/naiSearch";
+import NaiImageSearchBar from "./NaiImageSearchBar";
 
 function kindLabel(kind: NaiHistoryRecord["kind"]): string {
   return kind === "t2i" ? "텍스트" : kind === "i2i" ? "img2img" : "인페인트";
+}
+
+const FILTER_KEY = "nai-search-filter-history";
+
+function loadFilter(): NaiImageSearchFilter {
+  try {
+    const raw = localStorage.getItem(FILTER_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as NaiImageSearchFilter;
+    return cleanSearchFilter(parsed && typeof parsed === "object" ? parsed : {});
+  } catch {
+    return {};
+  }
 }
 
 export default function NaiHistoryPanel({
@@ -25,6 +47,26 @@ export default function NaiHistoryPanel({
 }) {
   const [records, setRecords] = useState<NaiHistoryRecord[]>([]);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [filter, setFilter] = useState<NaiImageSearchFilter>(loadFilter);
+
+  const filtered = useMemo(
+    () => records.filter((r) => matchesHistoryFilter(r, filter)),
+    [records, filter],
+  );
+  const facets = useMemo(
+    () => computeSearchFacets(records.map((r) => searchDocumentFromHistory(r))),
+    [records],
+  );
+  const filtering = hasActiveSearchFilter(filter);
+
+  function handleFilterChange(next: NaiImageSearchFilter) {
+    setFilter(next);
+    try {
+      localStorage.setItem(FILTER_KEY, JSON.stringify(next));
+    } catch {
+      // 저장 실패는 무시 (검색 자체는 동작한다)
+    }
+  }
 
   useEffect(() => {
     let alive = true;
@@ -57,6 +99,14 @@ export default function NaiHistoryPanel({
       <div style={{ display: "flex", gap: 4, alignItems: "center", marginBottom: 8 }}>
         <h2 style={{ fontSize: 14, margin: 0 }}>기록 ({records.length}장)</h2>
         <span style={{ flex: 1 }} />
+        <NaiImageSearchBar
+          scope="history"
+          filter={filter}
+          onChange={handleFilterChange}
+          facets={facets}
+          total={filtered.length}
+          unfilteredTotal={records.length}
+        />
         {records.length > 0 && (
           <button onClick={() => void handleClearAll()}>
             {confirmClear ? "정말 모두 지울까? (파일은 그대로)" : "모두 지우기"}
@@ -69,9 +119,13 @@ export default function NaiHistoryPanel({
       </p>
       {records.length === 0 ? (
         <p style={{ fontSize: 12, color: "var(--nai-muted)" }}>아직 기록이 없다. 이미지를 만들면 여기에 남는다.</p>
+      ) : filtering && filtered.length === 0 ? (
+        <p style={{ fontSize: 12, color: "var(--nai-muted)" }}>
+          검색 결과가 없다. 필터를 지우면 전체가 보인다.
+        </p>
       ) : (
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-          {records.map((r) => (
+          {filtered.map((r) => (
             <div
               key={r.id}
               style={{ width: 180, border: "1px solid #ccc", borderRadius: 4, padding: 6, position: "relative" }}

@@ -17,6 +17,7 @@ import {
   historyMetadataFromImageMetadata,
   libraryKindFromAction,
   libraryUsage,
+  listLibraryFacets,
   listLibraryFolders,
   listLibraryItems,
   moveLibraryItem,
@@ -28,6 +29,13 @@ import {
   type NaiLibrarySort,
 } from "../lib/naiLibrary";
 import { makeNaiThumbnail, type NaiHistoryRecord } from "../lib/naiHistory";
+import {
+  cleanSearchFilter,
+  hasActiveSearchFilter,
+  type NaiImageSearchFilter,
+  type NaiSearchFacets,
+} from "../lib/naiSearch";
+import NaiImageSearchBar from "./NaiImageSearchBar";
 import { metadataFromPngBytes, readPngPixelsFromBase64 } from "../lib/naiPngMetadata";
 import { downloadBlob, imageDimensions } from "../lib/director";
 import type { NaiGeneratedImage } from "../lib/nai";
@@ -59,6 +67,17 @@ function loadColumns(): number {
 function loadOrientation(): CardOrientation {
   const v = localStorage.getItem("library_orientation");
   return v === "portrait" || v === "landscape" || v === "square" ? v : "square";
+}
+
+function loadFilter(): NaiImageSearchFilter {
+  try {
+    const raw = localStorage.getItem("nai-search-filter-library");
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as NaiImageSearchFilter;
+    return cleanSearchFilter(parsed && typeof parsed === "object" ? parsed : {});
+  } catch {
+    return {};
+  }
 }
 
 function readFileAsDataUrl(file: File): Promise<string> {
@@ -100,7 +119,8 @@ export default function NaiLibraryPanel({
   const [orientation, setOrientation] = useState<CardOrientation>(loadOrientation);
   const [editMode, setEditMode] = useState(false);
   const [selection, setSelection] = useState<Set<string>>(new Set());
-  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<NaiImageSearchFilter>(loadFilter);
+  const [facets, setFacets] = useState<NaiSearchFacets | null>(null);
   const [usage, setUsage] = useState<{ count: number; bytes: number } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
@@ -110,7 +130,16 @@ export default function NaiLibraryPanel({
   itemsRef.current = items;
 
   const currentFolder = folders.find((f) => f.id === currentFolderId) ?? null;
-  const searching = query.trim().length > 0;
+  const searching = hasActiveSearchFilter(filter);
+
+  function handleFilterChange(next: NaiImageSearchFilter) {
+    setFilter(next);
+    try {
+      localStorage.setItem("nai-search-filter-library", JSON.stringify(next));
+    } catch {
+      // 저장 실패는 무시 (검색 자체는 동작한다)
+    }
+  }
 
   async function reloadFolders() {
     const [f, s] = await Promise.all([listLibraryFolders(), folderStats()]);
@@ -126,7 +155,7 @@ export default function NaiLibraryPanel({
         sort,
         offset,
         limit: NAI_LIBRARY_PAGE,
-        query,
+        filter,
       });
       setItems(reset ? res.items : [...itemsRef.current, ...res.items]);
       setTotal(res.total);
@@ -137,6 +166,7 @@ export default function NaiLibraryPanel({
 
   useEffect(() => {
     void reloadFolders();
+    void listLibraryFacets().then(setFacets).catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshSignal]);
 
@@ -145,7 +175,7 @@ export default function NaiLibraryPanel({
     anchorRef.current = null;
     void load(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentFolderId, sort, query, refreshSignal]);
+  }, [currentFolderId, sort, filter, refreshSignal]);
 
   useEffect(() => {
     void libraryUsage().then(setUsage).catch(() => undefined);
@@ -341,11 +371,13 @@ export default function NaiLibraryPanel({
           </>
         )}
         <span style={{ flex: 1 }} />
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="검색 (이름·프롬프트·시드)"
-          style={{ padding: 4, width: 180 }}
+        <NaiImageSearchBar
+          scope="library"
+          filter={filter}
+          onChange={handleFilterChange}
+          facets={facets}
+          total={total}
+          unfilteredTotal={usage?.count ?? total}
         />
         <select
           value={sort}
@@ -426,7 +458,7 @@ export default function NaiLibraryPanel({
 
       {noResults ? (
         <p style={{ fontSize: 12, color: "var(--nai-muted)" }}>
-          검색 결과가 없다. 검색어를 지우면 전체가 보인다.
+          검색 결과가 없다. 필터를 지우면 전체가 보인다.
         </p>
       ) : empty ? (
         <p style={{ fontSize: 12, color: "var(--nai-muted)" }}>
