@@ -398,9 +398,27 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
 export function historyMetadataFromImageMetadata(
   meta: NaiImageMetadata,
   dims: { width: number; height: number },
+  /** 가져온 이미지 썸네일 — 새로 만드는 바이브 항목 표시용 (nais3가 원본 이미지 썸네일을 쓰는 것과 동일). */
+  thumbnail = "",
 ): NaiHistoryMetadata {
   const { model, effort } = modelFromMetadata(meta.modelId ?? meta.model);
   const uc = meta.ucPreset;
+  // PNG 메타데이터의 바이브도 함께 남긴다 (인코딩 + 모델을 아는 것만 — 모델을 모르면
+  // 복원할 때 다른 모델 인코딩으로 잘못 쓸 수 있어 뺀다).
+  const vibes =
+    meta.vibeModel && meta.vibes
+      ? meta.vibes
+          .filter((v) => v.encoded)
+          .map((v, i) => ({
+            name: `메타데이터 바이브 ${i + 1}`,
+            encoded: v.encoded as string,
+            strength: typeof v.strength === "number" ? v.strength : 0.6,
+            informationExtracted:
+              typeof v.informationExtracted === "number" ? v.informationExtracted : 0.7,
+            model: meta.vibeModel as string,
+            thumbnail,
+          }))
+      : undefined;
   return {
     prompt: meta.prompt,
     negativePrompt: meta.negativePrompt,
@@ -424,6 +442,9 @@ export function historyMetadataFromImageMetadata(
       center: c.center ?? { x: 0.5, y: 0.5 },
     })),
     useCoords: meta.useCoords ?? (meta.characterPrompts?.length ?? 0) > 0,
+    // 복원 가능한 바이브가 하나도 없으면 undefined로 둔다 (모름 — 불러올 때 건드리지 않는다.
+    // nais3도 인코딩 없는 바이브만 있을 때는 켜진 바이브를 끄지 않는다).
+    ...(vibes && vibes.length > 0 ? { vibes } : {}),
   };
 }
 

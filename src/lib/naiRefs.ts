@@ -407,6 +407,33 @@ export async function readImageFile(file: File): Promise<{
   };
 }
 
+/** 레퍼런스 이미지 스냅샷 — 기록에 남길 때 쓴다.
+ * 1536×1024 안에 contain으로 맞춘 PNG base64 + 그 바이트의 SHA-256.
+ * 전송 시 가공하는 최대 크기(캔버스 1536×1024)라 이보다 큰 원본을 줄여도
+ * 생성에 쓰는 화질은 그대로다. 이미 작으면 원본 바이트 그대로 (재부호화 없음).
+ * SHA-256은 불러올 때 기존 항목과 같은 이미지인지 가리는 데 쓴다. */
+export async function snapshotCharRefImage(
+  imageBase64: string,
+): Promise<{ imageBase64: string; sha256: string }> {
+  const img = await loadImage(`data:image/png;base64,${imageBase64}`);
+  const w = img.naturalWidth || 1;
+  const h = img.naturalHeight || 1;
+  const maxW = 1536;
+  const maxH = 1024;
+  if (w <= maxW && h <= maxH) {
+    return { imageBase64, sha256: await sha256Hex(base64ToBytes(imageBase64)) };
+  }
+  const scale = Math.min(maxW / w, maxH / h);
+  const dw = Math.max(1, Math.round(w * scale));
+  const dh = Math.max(1, Math.round(h * scale));
+  const c = document.createElement("canvas");
+  c.width = dw;
+  c.height = dh;
+  c.getContext("2d")!.drawImage(img, 0, 0, dw, dh);
+  const snapshot = dataUrlToBase64(c.toDataURL("image/png"));
+  return { imageBase64: snapshot, sha256: await sha256Hex(base64ToBytes(snapshot)) };
+}
+
 /**
  * 캐릭레퍼 이미지 전처리 (nais3 prepareReferenceImage와 동일 — 전송 직전에 모델별 형식으로 맞춘다).
  * - canvas (V4.5): OpenAPI 명세 캔버스에 검정 패딩으로 맞춘다.

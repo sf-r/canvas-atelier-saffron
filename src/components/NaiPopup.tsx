@@ -92,8 +92,10 @@ import {
 import {
   addNaiHistoryItem,
   makeNaiThumbnail,
+  type NaiHistoryCharRef,
   type NaiHistoryMetadata,
   type NaiHistoryRecord,
+  type NaiHistoryVibe,
 } from "../lib/naiHistory";
 import NaiHistoryPanel from "./NaiHistoryPanel";
 import { addGeneratedToLibrary } from "../lib/naiLibrary";
@@ -168,6 +170,16 @@ import {
   type NaiSourceImage,
   type NaiVibeItem,
 } from "../lib/naiRefs";
+import {
+  applyCharRefPlan,
+  applyVibePlan,
+  buildHistoryCharRefs,
+  buildHistoryVibes,
+  matchCharRefItems,
+  matchVibeItems,
+  planCharRefRestore,
+  planVibeRestore,
+} from "../lib/naiMetaRestore";
 import { NaiMaskEditor } from "./NaiMaskEditor";
 import { CharRefOverlay, VibeOverlay } from "./NaiRefOverlay";
 import { NaiSourceBanner } from "./NaiSourceBanner";
@@ -1114,7 +1126,8 @@ export default function NaiPopup() {
     const m = record.metadata;
     // 인페인트 모델 id로 저장된 기록이면 원래 생성 모델로 되돌린다
     // (4.5 Curated 인페인트는 V4.5/V5 Curated가 같이 쓰므로, 지금 모델이 그쪽이면 지금 모델을 쓴다).
-    setModel(generationModelFor(m.model, model));
+    const restoredModel = generationModelFor(m.model, model);
+    setModel(restoredModel);
     setWidth(m.width);
     setHeight(m.height);
     setSteps(m.steps);
@@ -1143,6 +1156,47 @@ export default function NaiPopup() {
     setSeed(record.seed);
     setTab("generate");
     setMessage({ text: `기록(${record.filename})의 설정을 불러왔다.`, kind: "ok" });
+    // 바이브·레퍼런스 복원 — nais3 importMetadataVibes와 동일: 켜진 것을 전부 끄고
+    // 메타에 있는 것만 켠다. 옛 기록(vibes/charRefs 없음)은 건드리지 않는다.
+    // 레퍼런스 스냅샷 해시를 재야 해서 비동기로 돌린다.
+    void restoreMetaVibesAndRefs(record, restoredModel);
+  }
+
+  /** 기록의 바이브·레퍼런스를 생성 폼으로 복원한다 (applyHistoryRecord의 비동기 부분). */
+  async function restoreMetaVibesAndRefs(record: NaiHistoryRecord, restoredModel: string) {
+    const m = record.metadata;
+    if (m.vibes === undefined && m.charRefs === undefined) return;
+    const notes: string[] = [];
+    let refsEnabled = false;
+    if (m.vibes !== undefined) {
+      const plan = planVibeRestore(vibes, m.vibes, restoredModel);
+      setVibes((current) => applyVibePlan(current, plan));
+      const applied = plan.reuse.length + plan.create.length;
+      if (applied > 0) notes.push(`바이브 ${applied}개`);
+      if (plan.skipped > 0) {
+        notes.push(`바이브 ${plan.skipped}개는 모델이 달라 불러오지 않았다`);
+      }
+    }
+    if (m.charRefs !== undefined) {
+      const plan = await planCharRefRestore(charRefs, m.charRefs);
+      setCharRefs((current) => applyCharRefPlan(current, plan));
+      const applied = plan.reuse.length + plan.create.length;
+      if (applied > 0) {
+        notes.push(`레퍼런스 ${applied}개`);
+        refsEnabled = true;
+      }
+    }
+    // 참조가 켜진 상태에서 V5 Full Medium이면 High로 자동 전환한다 (E3와 동일).
+    if (refsEnabled && m.effort === "medium" && hasEffortToggle(restoredModel)) {
+      setEffort("high");
+      notes.push("참조가 있어 High Effort로 전환했다");
+    }
+    if (notes.length > 0) {
+      setMessage({
+        text: `기록(${record.filename})의 설정을 불러왔다. ${notes.join(" · ")}.`,
+        kind: "ok",
+      });
+    }
   }
 
   async function handleGenerate() {
@@ -1290,6 +1344,17 @@ export default function NaiPopup() {
           noise: i2iNoise,
         }
       : null;
+    // 기록용 바이브·레퍼런스 스냅샷 — 생성 전에 한 번만 만든다 (큐 콜백은 동기라 여기서 준비).
+    // 스냅샷이 전부 실패하면 모름(undefined)으로 둔다 — 빈 목록은 "쓴 게 없음"이라 다르다.
+    const historyVibes = buildHistoryVibes(vibesForGenerate, enabledVibes, model);
+    let historyCharRefs: NaiHistoryCharRef[] | undefined;
+    try {
+      const built = await buildHistoryCharRefs(refsForGenerate, enabledRefs);
+      historyCharRefs =
+        refsForGenerate.length > 0 && built.length === 0 ? undefined : built;
+    } catch {
+      historyCharRefs = undefined;
+    }
     const kind: "t2i" | "i2i" | "inpaint" = source?.maskBase64
       ? "inpaint"
       : source
@@ -1364,6 +1429,8 @@ export default function NaiPopup() {
           ...(sourceForGenerate
             ? { sourceStrength: sourceForGenerate.strength, sourceNoise: sourceForGenerate.noise }
             : {}),
+          vibes: historyVibes,
+          ...(historyCharRefs === undefined ? {} : { charRefs: historyCharRefs }),
         };
         void recordHistory(image, doneJob, kind, metadata);
       },
@@ -1775,6 +1842,37 @@ export default function NaiPopup() {
     genStartRef.current = Date.now();
     resetSequentialCounters();
 
+    // 기록용 바이브·레퍼런스 스냅샷 — 캐스트별로 한 번만 만든다 (큐 콜백은 동기라 여기서 준비).
+    // 입력값으로 현재 항목을 찾아 이름·썸네일을 붙인다. 못 찾은 항목은 빼고,
+    // 인코딩이 없는 바이브(씬 1장 생성은 전송 시점에 인코딩한다)는 기록에서 뺀다.
+    const sceneSnapshots = new Map<
+      string,
+      { vibes?: NaiHistoryVibe[]; charRefs?: NaiHistoryCharRef[] }
+    >();
+    for (const job of jobs) {
+      const req = job.scene;
+      if (!req || sceneSnapshots.has(req.castId)) continue;
+      const vibeItems = matchVibeItems(req.vibes, vibes);
+      const keptVibeInputs = req.vibes.filter((_, i) => vibeItems[i] !== null);
+      const keptVibeItems = vibeItems.filter((v): v is NaiVibeItem => v !== null);
+      const builtVibes = buildHistoryVibes(keptVibeInputs, keptVibeItems, model);
+      const refItems = matchCharRefItems(req.characterReferences, charRefs);
+      const keptRefInputs = req.characterReferences.filter((_, i) => refItems[i] !== null);
+      const keptRefItems = refItems.filter((r): r is NaiCharRefItem => r !== null);
+      const builtRefs = await buildHistoryCharRefs(keptRefInputs, keptRefItems);
+      sceneSnapshots.set(req.castId, {
+        // 쓴 게 없으면 [] (불러올 때 전부 끈다). 못 찾은 것만 있으면 모름(undefined).
+        vibes:
+          req.vibes.length === 0 ? [] : builtVibes.length > 0 ? builtVibes : undefined,
+        charRefs:
+          req.characterReferences.length === 0
+            ? []
+            : builtRefs.length > 0
+              ? builtRefs
+              : undefined,
+      });
+    }
+
     let firstImageSet = false;
     const queue = new NaiGenerationQueue({
       onChange: (items) => setQueueItems(items),
@@ -1809,6 +1907,7 @@ export default function NaiPopup() {
         }
         const doneJob = queue.jobFor(item.id);
         const sceneReq = doneJob.scene;
+        const sceneSnap = sceneReq ? sceneSnapshots.get(sceneReq.castId) : undefined;
         const metadata: NaiHistoryMetadata = {
           prompt: doneJob.prompt,
           negativePrompt: doneJob.negativePrompt,
@@ -1830,6 +1929,8 @@ export default function NaiPopup() {
           ...(sceneReq?.source
             ? { sourceStrength: sceneReq.source.strength, sourceNoise: sceneReq.source.noise }
             : {}),
+          ...(sceneSnap?.vibes === undefined ? {} : { vibes: sceneSnap.vibes }),
+          ...(sceneSnap?.charRefs === undefined ? {} : { charRefs: sceneSnap.charRefs }),
         };
         void recordHistory(image, doneJob, kind, metadata);
         if (sceneReq) {

@@ -8,6 +8,36 @@
 // 원본 PNG는 지정 폴더에 저장하거나 다운로드로 받는다 (기록에는 두지 않는다).
 
 import type { NaiCharacterPromptInput, NaiEffort, NaiModelId, UcPresetIndex } from "./nai";
+import type { NaiCharRefType } from "./naiRefs";
+
+/** 기록에 남길 바이브 하나 — 인코딩만으로 복원한다 (nais3 importMetadataVibes와 동일).
+ * 원본 이미지는 저장하지 않는다. 인코딩은 모델별이라 model이 필수다. */
+export interface NaiHistoryVibe {
+  name: string;
+  /** 생성 모델 기준 인코딩 base64. */
+  encoded: string;
+  strength: number;
+  informationExtracted: number;
+  /** 인코딩된 모델 id (기본 모델, -inpainting 접미사 없음). */
+  model: string;
+  /** 새 항목 표시용 썸네일 data URL (192×192). 없으면 "" — 복원 시 원본 이미지 썸네일을 쓴다. */
+  thumbnail: string;
+}
+
+/** 기록에 남길 캐릭터 레퍼런스 하나 — 스냅샷 이미지로 복원한다.
+ * 스냅샷은 전송 시 가공하는 최대 크기(1536×1024) 안에 맞춘 PNG라 화질 손실이 없다. */
+export interface NaiHistoryCharRef {
+  name: string;
+  /** 1536×1024 안에 맞춘 스냅샷 PNG base64. */
+  imageBase64: string;
+  /** 스냅샷 바이트 SHA-256 hex — 기존 항목 재사용 매칭용. */
+  imageSha256: string;
+  refType: NaiCharRefType;
+  strength: number;
+  fidelity: number;
+  v5Strength?: number;
+  preferSameOutfit?: boolean;
+}
 
 /** 기록에 남길 생성 메타데이터 — 클릭하면 폼에 그대로 복원한다. */
 export interface NaiHistoryMetadata {
@@ -31,6 +61,11 @@ export interface NaiHistoryMetadata {
   /** i2i/인페인트 강도·노이즈 (t2i는 없음). */
   sourceStrength?: number;
   sourceNoise?: number;
+  /** 생성에 쓴 바이브·레퍼런스 스냅샷.
+   * undefined = 옛 기록 (모름 — 불러올 때 건드리지 않는다).
+   * [] = 쓴 게 없음 (불러올 때 켜진 것을 전부 끈다 — nais3 메타 재현과 동일). */
+  vibes?: NaiHistoryVibe[];
+  charRefs?: NaiHistoryCharRef[];
 }
 
 export type NaiHistoryKind = "t2i" | "i2i" | "inpaint";
