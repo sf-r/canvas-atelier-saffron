@@ -157,6 +157,10 @@ import type {
 import { PromptPresetBar, SplitPromptFields, SyntaxHelp, TokenBadge } from "./NaiPromptBar";
 import { CharacterOverlay, FragmentOverlay, SlotDialog } from "./NaiPromptOverlays";
 import {
+  appendCharRefItemsWithQuota,
+  appendVibeItemsWithQuota,
+  buildCharRefItemsFromImages,
+  buildVibeItemsFromImages,
   bytesToBase64,
   loadCharRefs,
   loadVibes,
@@ -164,9 +168,12 @@ import {
   resizeImageFill,
   saveCharRefs,
   saveVibes,
+  stripExtension,
   vibeEncodingFor,
   withVibeEncoding,
   type NaiCharRefItem,
+  type NaiRefKind,
+  type NaiRefSendSource,
   type NaiSourceImage,
   type NaiVibeItem,
 } from "../lib/naiRefs";
@@ -475,6 +482,62 @@ export default function NaiPopup() {
     if (!next.some((c) => c.enabled)) return;
     setEffort("high");
     setMessage({ text: "캐릭터 참조가 켜져 있어 High Effort로 전환했습니다.", kind: "ok" });
+  }
+
+  /**
+   * 참조로 보내기 (nais3 addRefImagesFrom와 동일 — 생성·기록·라이브러리·씬 이미지를
+   * 바이브/캐릭터 레퍼런스 저장소로 바로 보낸다. 파일 다시 올릴 필요가 없다).
+   * 보낸 항목은 켜진 상태로 들어가고, 해당 오버레이를 열어 바로 확인·조정할 수 있다.
+   * 저장 공간이 부족하면 들어간 장수만 세고 나머지는 실패로 알린다 (조용히 사라지지 않음).
+   */
+  async function handleSendToRef(kind: NaiRefKind, sources: NaiRefSendSource[]) {
+    const label = kind === "vibe" ? "바이브" : "캐릭터 레퍼런스";
+    let added = 0;
+    let failed = 0;
+    if (kind === "vibe") {
+      const built = await buildVibeItemsFromImages(sources);
+      failed = built.failed;
+      if (built.items.length === 0) {
+        setMessage({ text: "참조로 보낼 이미지를 만들지 못했다.", kind: "error" });
+        return;
+      }
+      const r = appendVibeItemsWithQuota(vibes, built.items);
+      added = r.added;
+      failed += r.failed;
+      setVibes(r.items);
+      if (added > 0) setVibeOpen(true);
+    } else {
+      const built = await buildCharRefItemsFromImages(sources);
+      failed = built.failed;
+      if (built.items.length === 0) {
+        setMessage({ text: "참조로 보낼 이미지를 만들지 못했다.", kind: "error" });
+        return;
+      }
+      const r = appendCharRefItemsWithQuota(charRefs, built.items);
+      added = r.added;
+      failed += r.failed;
+      // 들어간 장이 있을 때만 상태를 바꾼다 — 0장이면 E3 전환도 일어나지 않는다.
+      if (added > 0) {
+        // 켜진 레퍼런스가 들어가면 E3 자동 전환(High)이 적용된다.
+        handleCharRefsChange(r.items);
+        setRefOpen(true);
+      }
+    }
+    const e3Note =
+      kind === "charref" && effort === "medium" && hasEffortToggle(model) && added > 0
+        ? " 캐릭터 참조가 켜져 있어 High Effort로 전환했습니다."
+        : "";
+    if (added === 0) {
+      setMessage({
+        text: `이미지를 보내지 못했다. 저장 공간이 부족하거나 이미지를 읽지 못했다.${e3Note}`,
+        kind: "error",
+      });
+      return;
+    }
+    setMessage({
+      text: `${added}장을 ${label}로 보냈다.${failed > 0 ? ` ${failed}장은 보내지 못했다 (저장 공간 부족 또는 이미지 오류).` : ""}${e3Note}`,
+      kind: "ok",
+    });
   }
   const shownSteps = medium ? MEDIUM_EFFORT_FIXED.steps : steps;
   const shownSampler = medium ? MEDIUM_EFFORT_FIXED.sampler : sampler;
@@ -3279,6 +3342,24 @@ export default function NaiPopup() {
                         <button onClick={() => void handleSaveOne(r)}>저장</button>
                         <button onClick={() => openInDirector(r)}>Director에서 열기</button>
                         <button onClick={() => handleSendTags(r)}>태그를 이미지 노드로</button>
+                        <button
+                          onClick={() =>
+                            void handleSendToRef("vibe", [
+                              { name: stripExtension(r.filename), dataUrl: r.dataUrl },
+                            ])
+                          }
+                        >
+                          바이브로 보내기
+                        </button>
+                        <button
+                          onClick={() =>
+                            void handleSendToRef("charref", [
+                              { name: stripExtension(r.filename), dataUrl: r.dataUrl },
+                            ])
+                          }
+                        >
+                          레퍼런스로 보내기
+                        </button>
                       </div>
                     </div>
                   ))}
@@ -3286,6 +3367,8 @@ export default function NaiPopup() {
                 <p style={{ fontSize: 12, color: "var(--nai-muted)" }}>
                   “태그를 이미지 노드로”는 프롬프트 태그만 캔버스 이미지 노드에 넣는다. 실제
                   이미지는 Rplay 스토리 엔진에서 넣는다 (images[]는 빈 배열 유지).
+                  “바이브로/레퍼런스로 보내기”는 이미지를 바이브·캐릭터 레퍼런스 저장소에
+                  바로 넣는다 (1536×1024 안에 맞춘 스냅샷으로 저장, 켜진 상태로 들어감).
                 </p>
               </div>
             )}
@@ -3299,7 +3382,11 @@ export default function NaiPopup() {
               data-nai-col="history"
               style={{ width: 240, flexShrink: 0, overflowY: "auto", padding: 12, borderLeft: "1px solid var(--nai-line)" }}
             >
-              <NaiHistoryPanel refreshSignal={historyRefresh} onLoad={applyHistoryRecord} />
+              <NaiHistoryPanel
+                refreshSignal={historyRefresh}
+                onLoad={applyHistoryRecord}
+                onSendToRef={(kind, sources) => void handleSendToRef(kind, sources)}
+              />
             </div>
           </div>
         )}
@@ -3331,7 +3418,11 @@ export default function NaiPopup() {
 
         {tab === "history" && (
           <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: 12 }}>
-            <NaiHistoryPanel refreshSignal={historyRefresh} onLoad={applyHistoryRecord} />
+            <NaiHistoryPanel
+              refreshSignal={historyRefresh}
+              onLoad={applyHistoryRecord}
+              onSendToRef={(kind, sources) => void handleSendToRef(kind, sources)}
+            />
           </div>
         )}
 
@@ -3341,6 +3432,7 @@ export default function NaiPopup() {
               refreshSignal={libraryRefresh}
               onLoad={applyHistoryRecord}
               onOpenInDirector={(image) => openInDirector(image)}
+              onSendToRef={(kind, sources) => void handleSendToRef(kind, sources)}
             />
           </div>
         )}
@@ -3357,6 +3449,7 @@ export default function NaiPopup() {
               onGenerateReserved={() => void handleSceneEnqueueAll()}
               onGenerateOne={(sceneId, castId) => void handleSceneGenerateOne(sceneId, castId)}
               onOpenInDirector={(image) => openInDirector(image)}
+              onSendToRef={(kind, sources) => void handleSendToRef(kind, sources)}
             />
           </div>
         )}

@@ -12,6 +12,11 @@ import { snap64 } from "../lib/naiPngMetadata";
 import type { NaiCharacterPrompt } from "../lib/naiPrompt";
 import type { NaiCharRefItem, NaiVibeItem } from "../lib/naiRefs";
 import {
+  stripExtension,
+  type NaiRefKind,
+  type NaiRefSendSource,
+} from "../lib/naiRefs";
+import {
   adjustSceneReserve,
   adjustSceneReserveAll,
   bulkAdjustSceneReserve,
@@ -77,6 +82,8 @@ export interface NaiScenePanelProps {
   /** 이 씬 1장 바로 생성 (예약 없이 — NAIS2식, 현재 선택된 출연으로). */
   onGenerateOne: (sceneId: string, castId: string) => void;
   onOpenInDirector: (image: NaiGeneratedImage) => void;
+  /** 참조로 보내기 — 원본 이미지를 바이브/캐릭터 레퍼런스 저장소로 바로 보낸다. */
+  onSendToRef: (kind: NaiRefKind, sources: NaiRefSendSource[]) => void;
 }
 
 const BTN: React.CSSProperties = {
@@ -100,6 +107,7 @@ export default function NaiScenePanel({
   onGenerateReserved,
   onGenerateOne,
   onOpenInDirector,
+  onSendToRef,
 }: NaiScenePanelProps) {
   const [presets, setPresets] = useState<NaiScenePreset[]>([]);
   const [activePresetId, setActivePresetId] = useState("");
@@ -658,6 +666,60 @@ export default function NaiScenePanel({
                   }}
                 >
                   🗑
+                </button>
+                <button
+                  onClick={async () => {
+                    try {
+                      const dataUrl = await blobToDataUrl(img.image);
+                      onSendToRef("vibe", [
+                        { name: stripExtension(img.filename), dataUrl },
+                      ]);
+                    } catch {
+                      setMessage("이미지를 읽지 못했다.");
+                    }
+                  }}
+                  title="바이브로 보내기"
+                  style={{
+                    position: "absolute",
+                    left: 4,
+                    bottom: 4,
+                    padding: "2px 6px",
+                    borderRadius: 4,
+                    border: "none",
+                    background: "rgba(0,0,0,0.55)",
+                    color: "#fff",
+                    fontSize: 11,
+                    cursor: "pointer",
+                  }}
+                >
+                  바이브
+                </button>
+                <button
+                  onClick={async () => {
+                    try {
+                      const dataUrl = await blobToDataUrl(img.image);
+                      onSendToRef("charref", [
+                        { name: stripExtension(img.filename), dataUrl },
+                      ]);
+                    } catch {
+                      setMessage("이미지를 읽지 못했다.");
+                    }
+                  }}
+                  title="캐릭터 레퍼런스로 보내기"
+                  style={{
+                    position: "absolute",
+                    right: 4,
+                    bottom: 4,
+                    padding: "2px 6px",
+                    borderRadius: 4,
+                    border: "none",
+                    background: "rgba(0,0,0,0.55)",
+                    color: "#fff",
+                    fontSize: 11,
+                    cursor: "pointer",
+                  }}
+                >
+                  레퍼런스
                 </button>
               </div>
             ))}

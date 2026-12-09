@@ -6,6 +6,8 @@
 import { useRef, useState } from "react";
 import {
   PRECISE_REFERENCE_STRENGTH_MAX,
+  appendCharRefItemsWithQuota,
+  appendVibeItemsWithQuota,
   changeReferenceType,
   charRefBadge,
   charRefTypeOptions,
@@ -151,14 +153,17 @@ export function VibeOverlay({
     setAdding(true);
     setError(null);
     try {
-      const next = [...items];
+      const candidates: NaiVibeItem[] = [];
       for (const file of Array.from(files)) {
         if (!file.type.startsWith("image/")) continue;
         const img = await readImageFile(file);
         const thumb = await makeThumbnail(img.base64);
-        next.push(newVibeItem(img.name, img.base64, thumb));
+        candidates.push(newVibeItem(img.name, img.base64, thumb));
       }
-      onChange(next);
+      // 저장 공간이 부족하면 들어간 장만 남기고 나머지는 알린다 (조용히 사라지지 않음).
+      const r = appendVibeItemsWithQuota(items, candidates);
+      onChange(r.items);
+      if (r.failed > 0) setError(`${r.failed}장은 저장 공간이 부족해 추가하지 못했다.`);
     } catch {
       setError("이미지를 추가하지 못했다. 다시 시도해 주세요.");
     } finally {
@@ -372,16 +377,19 @@ export function CharRefOverlay({
     setAdding(true);
     setError(null);
     try {
-      const next = [...items];
+      const candidates: NaiCharRefItem[] = [];
       for (const file of Array.from(files)) {
         if (!file.type.startsWith("image/")) continue;
         const img = await readImageFile(file);
         const thumb = await makeThumbnail(img.base64);
         // 원본 그대로 저장한다 — 전송 직전에 현재 모델 형식(canvas/bucket)으로 가공한다
         // (nais3 prepareCharRefs와 동일).
-        next.push(newCharRefItem(img.name, img.base64, thumb));
+        candidates.push(newCharRefItem(img.name, img.base64, thumb));
       }
-      onChange(next);
+      // 저장 공간이 부족하면 들어간 장만 남기고 나머지는 알린다 (조용히 사라지지 않음).
+      const r = appendCharRefItemsWithQuota(items, candidates);
+      onChange(r.items);
+      if (r.failed > 0) setError(`${r.failed}장은 저장 공간이 부족해 추가하지 못했다.`);
     } catch {
       setError("이미지를 추가하지 못했다. 다시 시도해 주세요.");
     } finally {

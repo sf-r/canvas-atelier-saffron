@@ -39,6 +39,11 @@ import NaiImageSearchBar from "./NaiImageSearchBar";
 import { metadataFromPngBytes, readPngPixelsFromBase64 } from "../lib/naiPngMetadata";
 import { downloadBlob, imageDimensions } from "../lib/director";
 import type { NaiGeneratedImage } from "../lib/nai";
+import {
+  stripExtension,
+  type NaiRefKind,
+  type NaiRefSendSource,
+} from "../lib/naiRefs";
 
 // 카드 비율은 해상도와 무관하게 고정 (nais3 library-mode와 동일).
 const CARD_ASPECT = { portrait: "832 / 1216", landscape: "1216 / 832", square: "1 / 1" } as const;
@@ -97,12 +102,15 @@ function formatBytes(bytes: number): string {
 export default function NaiLibraryPanel({
   onLoad,
   onOpenInDirector,
+  onSendToRef,
   refreshSignal,
 }: {
   /** 이미지 클릭 — 메타데이터를 생성 폼에 불러온다. */
   onLoad: (record: NaiHistoryRecord) => void;
   /** 원본 이미지를 Director에서 연다. */
   onOpenInDirector: (image: NaiGeneratedImage) => void;
+  /** 참조로 보내기 — 원본 이미지를 바이브/캐릭터 레퍼런스 저장소로 바로 보낸다. */
+  onSendToRef: (kind: NaiRefKind, sources: NaiRefSendSource[]) => void;
   /** 바뀔 때마다 목록을 다시 읽는다 (새 생성 완료 시). */
   refreshSignal: number;
 }) {
@@ -267,6 +275,15 @@ export default function NaiLibraryPanel({
       onOpenInDirector({ blob: item.image, dataUrl, filename: item.filename, seed: item.seed });
     } catch {
       setMessage("이미지를 열지 못했다.");
+    }
+  }
+
+  async function handleSendToRef(kind: NaiRefKind, item: NaiLibraryItem) {
+    try {
+      const dataUrl = await blobToDataUrl(item.image);
+      onSendToRef(kind, [{ name: stripExtension(item.filename), dataUrl }]);
+    } catch {
+      setMessage("이미지를 읽지 못했다.");
     }
   }
 
@@ -611,6 +628,12 @@ export default function NaiLibraryPanel({
                 </p>
                 <div style={{ display: "flex", gap: 4, padding: "0 6px 6px", flexWrap: "wrap" }}>
                   <button onClick={() => void handleOpenInDirector(item)}>Director</button>
+                  <button onClick={() => void handleSendToRef("vibe", item)}>
+                    바이브로 보내기
+                  </button>
+                  <button onClick={() => void handleSendToRef("charref", item)}>
+                    레퍼런스로 보내기
+                  </button>
                   <button
                     onClick={async () => {
                       const name = window.prompt("이미지 이름", item.name);

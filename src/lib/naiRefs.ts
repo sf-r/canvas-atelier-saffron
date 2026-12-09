@@ -343,6 +343,153 @@ export function newCharRefItem(
 }
 
 // ---------------------------------------------------------------------------
+// 참조로 보내기 (nais3 addRefImagesFrom와 동일 — 생성·기록·라이브러리·씬 이미지를
+// 바이브/캐릭터 레퍼런스 저장소로 바로 보낸다. 파일 다시 올릴 필요가 없다).
+// 저장 방식: 7단계 스냅샷(1536×1024 안에 contain으로 맞춘 PNG)을 재사용한다.
+// 전송 시 어차피 모델별 형식으로 다시 가공한다(V4.5 캔버스 최대 1536×1024,
+// V5 버킷 ≤1MP) — 그보다 큰 원본은 전송 때 버려지므로 스냅샷으로 화질 손실이
+// 없고, 이미 작으면 원본 바이트 그대로 둔다. localStorage(~5MB)에 원본
+// 여러 장을 넣으면 조용히 실패하므로, 한 장씩 넣어 보며 들어간 장수만 센다.
+// 파일 업로드(오버레이 "이미지 추가")는 기존대로 원본을 저장한다.
+// ---------------------------------------------------------------------------
+
+/** 참조로 보낼 대상 — "바이브" 또는 "캐릭터 레퍼런스". */
+export type NaiRefKind = "vibe" | "charref";
+
+/** 보낼 이미지 1장 — 전체 data URL (PNG 또는 JPEG: 기록 썸네일은 JPEG이다). */
+export interface NaiRefSendSource {
+  name: string;
+  dataUrl: string;
+}
+
+/** 파일명에서 확장자를 뗀다 (레퍼런스 이름용). */
+export function stripExtension(name: string): string {
+  return name.replace(/\.[^.]+$/, "");
+}
+
+/** 저장을 시도하고 성공 여부를 돌려준다 (실패 = 용량 초과·프라이빗 모드 등). */
+export function trySaveVibes(items: NaiVibeItem[]): boolean {
+  try {
+    if (typeof localStorage === "undefined") return true;
+    localStorage.setItem(NAI_VIBES_KEY, JSON.stringify(items));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 저장을 시도하고 성공 여부를 돌려준다 (실패 = 용량 초과·프라이빗 모드 등). */
+export function trySaveCharRefs(items: NaiCharRefItem[]): boolean {
+  try {
+    if (typeof localStorage === "undefined") return true;
+    localStorage.setItem(NAI_CHARREFS_KEY, JSON.stringify(items));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 후보를 한 장씩 넣어 보며 저장되는 것만 남긴다 (nais3의 {count, failed}와 동일).
+ * 저장 실패한 장은 빼고 개수를 센다 — 조용히 사라지지 않게 한다.
+ */
+export function appendVibeItemsWithQuota(
+  current: NaiVibeItem[],
+  candidates: NaiVibeItem[],
+): { items: NaiVibeItem[]; added: number; failed: number } {
+  let items = [...current];
+  let added = 0;
+  let failed = 0;
+  for (const candidate of candidates) {
+    const trial = [...items, candidate];
+    if (trySaveVibes(trial)) {
+      items = trial;
+      added++;
+    } else {
+      failed++;
+    }
+  }
+  return { items, added, failed };
+}
+
+/**
+ * 후보를 한 장씩 넣어 보며 저장되는 것만 남긴다 (nais3의 {count, failed}와 동일).
+ * 저장 실패한 장은 빼고 개수를 센다 — 조용히 사라지지 않게 한다.
+ */
+export function appendCharRefItemsWithQuota(
+  current: NaiCharRefItem[],
+  candidates: NaiCharRefItem[],
+): { items: NaiCharRefItem[]; added: number; failed: number } {
+  let items = [...current];
+  let added = 0;
+  let failed = 0;
+  for (const candidate of candidates) {
+    const trial = [...items, candidate];
+    if (trySaveCharRefs(trial)) {
+      items = trial;
+      added++;
+    } else {
+      failed++;
+    }
+  }
+  return { items, added, failed };
+}
+
+export interface NaiRefBuildDeps {
+  /** 스냅샷 만들기 — 기본값은 snapshotRefImageDataUrl (테스트용 주입). */
+  snapshot?: (dataUrl: string) => Promise<{ imageBase64: string; sha256: string }>;
+  /** 썸네일 만들기 — 기본값은 makeThumbnailFromDataUrl (테스트용 주입). */
+  thumbnail?: (dataUrl: string) => Promise<string>;
+}
+
+async function buildRefItemImages(
+  sources: NaiRefSendSource[],
+  deps: NaiRefBuildDeps,
+): Promise<{
+  prepared: { name: string; imageBase64: string; thumbnail: string }[];
+  failed: number;
+}> {
+  const snapshot = deps.snapshot ?? snapshotRefImageDataUrl;
+  const makeThumb = deps.thumbnail ?? makeThumbnailFromDataUrl;
+  const prepared: { name: string; imageBase64: string; thumbnail: string }[] = [];
+  let failed = 0;
+  for (const source of sources) {
+    try {
+      const snap = await snapshot(source.dataUrl);
+      const thumbnail = await makeThumb(source.dataUrl);
+      prepared.push({ name: source.name, imageBase64: snap.imageBase64, thumbnail });
+    } catch {
+      failed++;
+    }
+  }
+  return { prepared, failed };
+}
+
+/** 보낼 이미지를 바이브 항목으로 만든다 (켜진 상태로 추가 — nais3와 동일). */
+export async function buildVibeItemsFromImages(
+  sources: NaiRefSendSource[],
+  deps: NaiRefBuildDeps = {},
+): Promise<{ items: NaiVibeItem[]; failed: number }> {
+  const { prepared, failed } = await buildRefItemImages(sources, deps);
+  return {
+    items: prepared.map((p) => newVibeItem(p.name, p.imageBase64, p.thumbnail)),
+    failed,
+  };
+}
+
+/** 보낼 이미지를 캐릭터 레퍼런스 항목으로 만든다 (켜진 상태로 추가 — nais3와 동일). */
+export async function buildCharRefItemsFromImages(
+  sources: NaiRefSendSource[],
+  deps: NaiRefBuildDeps = {},
+): Promise<{ items: NaiCharRefItem[]; failed: number }> {
+  const { prepared, failed } = await buildRefItemImages(sources, deps);
+  return {
+    items: prepared.map((p) => newCharRefItem(p.name, p.imageBase64, p.thumbnail)),
+    failed,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // 바이트·해시 (multipart용 — nai-core.ts와 동일)
 // ---------------------------------------------------------------------------
 
@@ -407,23 +554,26 @@ export async function readImageFile(file: File): Promise<{
   };
 }
 
-/** 레퍼런스 이미지 스냅샷 — 기록에 남길 때 쓴다.
+/** 레퍼런스 이미지 스냅샷 — 기록에 남길 때와 참조로 보낼 때 쓴다.
  * 1536×1024 안에 contain으로 맞춘 PNG base64 + 그 바이트의 SHA-256.
  * 전송 시 가공하는 최대 크기(캔버스 1536×1024)라 이보다 큰 원본을 줄여도
  * 생성에 쓰는 화질은 그대로다. 이미 작으면 원본 바이트 그대로 (재부호화 없음).
+ * PNG가 아닌 입력(JPEG 썸네일 등)은 PNG로 다시 부호화한다.
  * SHA-256은 불러올 때 기존 항목과 같은 이미지인지 가리는 데 쓴다. */
-export async function snapshotCharRefImage(
-  imageBase64: string,
+export async function snapshotRefImageDataUrl(
+  dataUrl: string,
 ): Promise<{ imageBase64: string; sha256: string }> {
-  const img = await loadImage(`data:image/png;base64,${imageBase64}`);
+  const img = await loadImage(dataUrl);
   const w = img.naturalWidth || 1;
   const h = img.naturalHeight || 1;
   const maxW = 1536;
   const maxH = 1024;
-  if (w <= maxW && h <= maxH) {
+  const isPng = /^data:image\/png;base64,/.test(dataUrl);
+  if (isPng && w <= maxW && h <= maxH) {
+    const imageBase64 = dataUrlToBase64(dataUrl);
     return { imageBase64, sha256: await sha256Hex(base64ToBytes(imageBase64)) };
   }
-  const scale = Math.min(maxW / w, maxH / h);
+  const scale = Math.min(1, maxW / w, maxH / h);
   const dw = Math.max(1, Math.round(w * scale));
   const dh = Math.max(1, Math.round(h * scale));
   const c = document.createElement("canvas");
@@ -432,6 +582,13 @@ export async function snapshotCharRefImage(
   c.getContext("2d")!.drawImage(img, 0, 0, dw, dh);
   const snapshot = dataUrlToBase64(c.toDataURL("image/png"));
   return { imageBase64: snapshot, sha256: await sha256Hex(base64ToBytes(snapshot)) };
+}
+
+/** 기존 이름 — 7단계에서 쓴다. PNG base64를 받아 같은 스냅샷을 만든다. */
+export async function snapshotCharRefImage(
+  imageBase64: string,
+): Promise<{ imageBase64: string; sha256: string }> {
+  return snapshotRefImageDataUrl(`data:image/png;base64,${imageBase64}`);
 }
 
 /**
@@ -477,8 +634,8 @@ export async function processCharRefImage(
 }
 
 /** 썸네일 — 192×192 cover 자르기, webp (repo.ts와 동일). */
-export async function makeThumbnail(imageBase64: string): Promise<string> {
-  const img = await loadImage(`data:image/png;base64,${imageBase64}`);
+export async function makeThumbnailFromDataUrl(dataUrl: string): Promise<string> {
+  const img = await loadImage(dataUrl);
   const w = img.naturalWidth || 1;
   const h = img.naturalHeight || 1;
   const size = 192;
@@ -495,6 +652,11 @@ export async function makeThumbnail(imageBase64: string): Promise<string> {
   } catch {
     return c.toDataURL("image/png");
   }
+}
+
+/** 기존 이름 — PNG base64를 받아 같은 썸네일을 만든다. */
+export async function makeThumbnail(imageBase64: string): Promise<string> {
+  return makeThumbnailFromDataUrl(`data:image/png;base64,${imageBase64}`);
 }
 
 /** 이미지를 정확한 크기로 늘여 맞춘다 (i2i 소스용, sharp fit 'fill'과 동일). */
