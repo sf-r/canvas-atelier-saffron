@@ -11,6 +11,7 @@ import CanvasBoard from "./components/CanvasBoard";
 import type { PendingOutput } from "./components/NodeCard";
 import NodeEditorModal from "./components/NodeEditorModal";
 import CommonPanel from "./components/CommonPanel";
+import AiPanel from "./components/AiPanel";
 import ApplyCommonDialog from "./components/ApplyCommonDialog";
 import { createNode, nodeTotalTokens, outputTypeOf } from "./lib/canvas";
 import type { CanvasConnection, CanvasNode } from "./lib/canvas";
@@ -608,6 +609,12 @@ export default function App() {
             onChange={setCommonTemplate}
             onApplyClick={() => setApplyOpen(true)}
           />
+          <AiPanel
+            selectedNode={selectedNode}
+            commonTemplate={commonTemplate}
+            onApplyToNode={handleApplyAiToNode}
+            onApplyToCommon={handleApplyAiToCommon}
+          />
         </aside>
       </div>
 
@@ -621,8 +628,6 @@ export default function App() {
           onChangeNode={(updated) => setNodes((prev) => prev.map((n) => (n.uid === updated.uid ? updated : n)))}
           onDeleteNode={deleteNode}
           onDeleteConnection={deleteConnection}
-          onApplyAiToNode={handleApplyAiToNode}
-          onApplyAiToCommon={handleApplyAiToCommon}
           onSelectNode={setSelectedNodeId}
           onClose={() => setSelectedNodeId(null)}
         />
