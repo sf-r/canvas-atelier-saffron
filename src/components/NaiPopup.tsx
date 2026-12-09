@@ -2,21 +2,42 @@
 // 이미지 생성 + Director 도구 + 포맷 변환. 캔버스 작업을 하면서 옆에 열어둘 수 있다.
 // NAI는 직접 API 키 입력 방식만이다 (공용 백엔드/공유 키 없음).
 // 키는 브라우저 로컬에만 두고, 내보내기 JSON에는 절대 들어가지 않는다.
+// 생성 파라미터는 nais3-personal과 동일하다 (src/lib/nai.ts 참고).
 
 import { useEffect, useState } from "react";
 import {
   DEFAULT_NAI_MODEL,
+  MEDIUM_EFFORT_FIXED,
   NAI_MODELS,
+  NAI_NOISE_SCHEDULES,
+  NAI_SAMPLERS,
   NAI_SIZES,
   NaiError,
+  UC_PRESET_OPTIONS,
   clearNaiKey,
+  fitNaiGenerationResolution,
   generateNaiImage,
+  generationDefaultsForModel,
   getActiveNaiKey,
+  hasEffortToggle,
+  isV5Model,
+  loadCustomNaiSizes,
+  loadSeedLocked,
   loadStoredNaiKey,
   maskNaiKey,
+  randomSeed,
+  saveCustomNaiSizes,
   saveNaiKey,
+  saveSeedLocked,
 } from "../lib/nai";
-import type { NaiGeneratedImage, NaiModelId } from "../lib/nai";
+import type {
+  NaiCustomSize,
+  NaiEffort,
+  NaiGeneratedImage,
+  NaiModelId,
+  ResolutionDimension,
+  UcPresetIndex,
+} from "../lib/nai";
 import { NAI_TAGS_MESSAGE } from "../lib/nai";
 import type { KeyStorageMode } from "../lib/aiProviders";
 import { loadSettings } from "../lib/settings";
@@ -38,13 +59,26 @@ function promptToTags(prompt: string): string[] {
 export default function NaiPopup() {
   const [tab, setTab] = useState<NaiTab>("generate");
   const [model, setModel] = useState<NaiModelId>(DEFAULT_NAI_MODEL);
-  const [sizeIdx, setSizeIdx] = useState(0);
+  const [width, setWidth] = useState(832);
+  const [height, setHeight] = useState(1216);
+  const [customSizes, setCustomSizes] = useState<NaiCustomSize[]>(() => loadCustomNaiSizes());
+  const [customW, setCustomW] = useState("");
+  const [customH, setCustomH] = useState("");
+  const [lastEditedDimension, setLastEditedDimension] = useState<ResolutionDimension>("height");
   const [prompt, setPrompt] = useState("");
   const [negativePrompt, setNegativePrompt] = useState("");
   const [steps, setSteps] = useState(28);
   const [scale, setScale] = useState(5);
-  const [seed, setSeed] = useState(0);
+  const [seed, setSeed] = useState(-1);
+  const [seedLocked, setSeedLocked] = useState(() => loadSeedLocked());
   const [sampler, setSampler] = useState("k_euler_ancestral");
+  const [ucPreset, setUcPreset] = useState<UcPresetIndex>(0);
+  const [qualityToggle, setQualityToggle] = useState(true);
+  const [cfgRescale, setCfgRescale] = useState(0);
+  const [noiseSchedule, setNoiseSchedule] = useState("karras");
+  const [variety, setVariety] = useState(false);
+  const [transparentBackground, setTransparentBackground] = useState(false);
+  const [effort, setEffort] = useState<NaiEffort>("high");
   const [count, setCount] = useState(1);
   const [apiKey, setApiKey] = useState("");
   const [keyMode, setKeyMode] = useState<KeyStorageMode>("browser");
@@ -63,7 +97,73 @@ export default function NaiPopup() {
     setKeySaved(!!stored);
   }, []);
 
-  const size = NAI_SIZES[sizeIdx];
+  const isV5 = isV5Model(model);
+  // Medium effort는 steps·sampler·UC 프리셋을 고정하고 CFG Rescale이 없다.
+  // 사용자의 High 값은 state에 그대로 두고 화면에만 고정값을 보여 준다 (nais3와 동일).
+  const medium = effort === "medium" && hasEffortToggle(model);
+  const shownSteps = medium ? MEDIUM_EFFORT_FIXED.steps : steps;
+  const shownSampler = medium ? MEDIUM_EFFORT_FIXED.sampler : sampler;
+  const shownUcPreset: UcPresetIndex = medium ? MEDIUM_EFFORT_FIXED.ucPreset : ucPreset;
+
+  /** 모델 변경 시 nais3와 같은 모델별 기본값을 자동 적용한다 (V5 23/7, V4계 28/5). */
+  function handleModelChange(id: NaiModelId) {
+    setModel(id);
+    const d = generationDefaultsForModel(id);
+    setSteps(d.steps);
+    setScale(d.cfgScale);
+    setSampler(d.sampler);
+    setNoiseSchedule(d.noiseSchedule);
+    setVariety(d.variety);
+    setEffort("high");
+  }
+
+  /** 시드 잠금: 잠그는 순간 시드가 랜덤(-1)이면 확정 시드로 바꾼다 (nais3와 동일). */
+  function handleSeedLockToggle() {
+    const next = !seedLocked;
+    if (next && seed < 0) setSeed(randomSeed());
+    setSeedLocked(next);
+    saveSeedLocked(next);
+  }
+
+  function handleAddCustomSize() {
+    const nw = Number(customW);
+    const nh = Number(customH);
+    if (!nw || !nh) return;
+    const fit = fitNaiGenerationResolution(nw, nh, lastEditedDimension);
+    if (!fit) {
+      setMessage({ text: "해상도를 숫자로 입력해 주세요.", kind: "error" });
+      return;
+    }
+    const exists =
+      NAI_SIZES.some((s) => s.width === fit.width && s.height === fit.height) ||
+      customSizes.some((s) => s.width === fit.width && s.height === fit.height);
+    if (exists) {
+      setMessage({ text: "이미 있는 해상도다.", kind: "error" });
+      return;
+    }
+    const item: NaiCustomSize = { label: `${fit.width}×${fit.height}`, ...fit };
+    const next = [...customSizes, item];
+    setCustomSizes(next);
+    saveCustomNaiSizes(next);
+    setWidth(fit.width);
+    setHeight(fit.height);
+    setCustomW("");
+    setCustomH("");
+    if (fit.width !== nw || fit.height !== nh) {
+      setMessage({
+        text: `64 배수·3MP 제한에 맞춰 ${fit.width}×${fit.height}(으)로 조정했다.`,
+        kind: "ok",
+      });
+    } else {
+      setMessage({ text: `${fit.width}×${fit.height} 해상도를 추가했다.`, kind: "ok" });
+    }
+  }
+
+  function handleRemoveCustomSize(index: number) {
+    const next = customSizes.filter((_, i) => i !== index);
+    setCustomSizes(next);
+    saveCustomNaiSizes(next);
+  }
 
   function handleSaveKey() {
     if (!apiKey.trim()) {
@@ -106,16 +206,26 @@ export default function NaiPopup() {
         model,
         prompt,
         negativePrompt,
-        width: size.width,
-        height: size.height,
+        width,
+        height,
         steps,
         scale,
         seed,
         sampler,
         count,
+        ucPreset,
+        qualityToggle,
+        cfgRescale,
+        noiseSchedule,
+        variety,
+        transparentBackground,
+        effort,
       });
       setResults(images);
       setMessage({ text: `${images.length}장을 만들었다.`, kind: "ok" });
+      // 잠금이 풀려 있으면 쓴 시드를 그대로 남긴다 (다음 생성은 새 랜덤 시드).
+      // 잠겨 있으면 고정 시드를 그대로 둔다 (nais3와 동일).
+      if (!seedLocked && images.length > 0) setSeed(images[0].seed);
       if (images.length > 0) {
         const dims = await imageDimensions(images[0].dataUrl);
         setCurrentImage({
@@ -232,6 +342,9 @@ export default function NaiPopup() {
     });
   }
 
+  const sizeValue = `${width}×${height}`;
+  const allSizes = [...NAI_SIZES, ...customSizes];
+
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100vh", fontFamily: "sans-serif", fontSize: 13 }}>
       <header style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", borderBottom: "1px solid #ccc" }}>
@@ -334,7 +447,7 @@ export default function NaiPopup() {
               모델
               <select
                 value={model}
-                onChange={(e) => setModel(e.target.value as NaiModelId)}
+                onChange={(e) => handleModelChange(e.target.value as NaiModelId)}
                 style={{ display: "block", width: "100%", marginTop: 2, padding: 4 }}
               >
                 {NAI_MODELS.map((m) => (
@@ -344,20 +457,134 @@ export default function NaiPopup() {
                 ))}
               </select>
             </label>
+            {hasEffortToggle(model) && (
+              <div style={{ fontSize: 12, marginBottom: 4 }}>
+                Effort
+                <div style={{ display: "flex", gap: 4, marginTop: 2 }}>
+                  {(["medium", "high"] as NaiEffort[]).map((level) => (
+                    <button
+                      key={level}
+                      onClick={() => setEffort(level)}
+                      title={
+                        level === "medium"
+                          ? "Medium effort는 steps 14·샘플러·UC Heavy로 고정되고, 사용자 네거티브는 보내지 않으며 CFG Rescale이 없다."
+                          : "High effort (기본 설정 사용)"
+                      }
+                      style={{
+                        flex: 1,
+                        padding: "6px 12px",
+                        borderRadius: 4,
+                        border: effort === level ? "2px solid #333" : "1px solid #bbb",
+                        background: effort === level ? "#eee" : "#fff",
+                        cursor: "pointer",
+                      }}
+                    >
+                      {level === "medium" ? "Medium" : "High"}
+                    </button>
+                  ))}
+                </div>
+                {medium && (
+                  <p style={{ fontSize: 12, color: "#666", margin: "4px 0 0" }}>
+                    Medium effort는 steps 14·샘플러·UC Heavy로 고정되고, 사용자 네거티브는 보내지
+                    않으며 CFG Rescale이 없다. High 설정은 그대로 저장돼 있다.
+                  </p>
+                )}
+              </div>
+            )}
             <label style={{ display: "block", fontSize: 12, marginBottom: 4 }}>
               크기
               <select
-                value={sizeIdx}
-                onChange={(e) => setSizeIdx(Number(e.target.value))}
+                value={sizeValue}
+                onChange={(e) => {
+                  const found = allSizes.find((s) => `${s.width}×${s.height}` === e.target.value);
+                  if (found) {
+                    setWidth(found.width);
+                    setHeight(found.height);
+                  }
+                }}
                 style={{ display: "block", width: "100%", marginTop: 2, padding: 4 }}
               >
-                {NAI_SIZES.map((s, i) => (
-                  <option key={s.label} value={i}>
+                {NAI_SIZES.map((s) => (
+                  <option key={s.label} value={`${s.width}×${s.height}`}>
                     {s.label}
                   </option>
                 ))}
+                {customSizes.length > 0 && (
+                  <optgroup label="커스텀">
+                    {customSizes.map((s) => (
+                      <option key={s.label} value={`${s.width}×${s.height}`}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {!allSizes.some((s) => `${s.width}×${s.height}` === sizeValue) && (
+                  <option value={sizeValue}>{sizeValue}</option>
+                )}
               </select>
             </label>
+            <div style={{ display: "flex", gap: 4, alignItems: "center", fontSize: 12, marginBottom: 4 }}>
+              <input
+                value={customW}
+                onChange={(e) => {
+                  setCustomW(e.target.value.replace(/[^0-9]/g, ""));
+                  setLastEditedDimension("width");
+                }}
+                placeholder="가로"
+                inputMode="numeric"
+                style={{ width: 70, padding: 4, textAlign: "center" }}
+              />
+              <span>×</span>
+              <input
+                value={customH}
+                onChange={(e) => {
+                  setCustomH(e.target.value.replace(/[^0-9]/g, ""));
+                  setLastEditedDimension("height");
+                }}
+                onKeyDown={(e) => e.key === "Enter" && handleAddCustomSize()}
+                placeholder="세로"
+                inputMode="numeric"
+                style={{ width: 70, padding: 4, textAlign: "center" }}
+              />
+              <button onClick={handleAddCustomSize} title="64 배수·3MP 제한에 맞게 조정해서 추가한다">
+                커스텀 추가
+              </button>
+            </div>
+            {customSizes.length > 0 && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 4, fontSize: 12, marginBottom: 4 }}>
+                {customSizes.map((s, i) => (
+                  <span
+                    key={s.label}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 2,
+                      border: "1px solid #bbb",
+                      borderRadius: 4,
+                      padding: "2px 4px",
+                      background: `${s.width}×${s.height}` === sizeValue ? "#eee" : "#fff",
+                    }}
+                  >
+                    <button
+                      onClick={() => {
+                        setWidth(s.width);
+                        setHeight(s.height);
+                      }}
+                      style={{ border: "none", background: "none", cursor: "pointer", padding: 0 }}
+                    >
+                      {s.label}
+                    </button>
+                    <button
+                      onClick={() => handleRemoveCustomSize(i)}
+                      title="커스텀 해상도 삭제"
+                      style={{ border: "none", background: "none", cursor: "pointer", padding: 0, color: "#a00" }}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
             <label style={{ display: "block", fontSize: 12, marginBottom: 4 }}>
               프롬프트 (태그는 쉼표로 구분)
               <textarea
@@ -383,9 +610,11 @@ export default function NaiPopup() {
                 스텝
                 <input
                   type="number"
-                  value={steps}
+                  value={shownSteps}
                   min={1}
                   max={50}
+                  disabled={medium}
+                  title={medium ? "Medium effort에서는 14로 고정된다." : undefined}
                   onChange={(e) => setSteps(Number(e.target.value))}
                   style={{ width: 60, marginLeft: 4, padding: 4 }}
                 />
@@ -403,24 +632,126 @@ export default function NaiPopup() {
                 />
               </label>
               <label>
-                시드 (0=랜덤)
+                Rescale{medium ? " —" : ` ${cfgRescale}`}
                 <input
                   type="number"
-                  value={seed}
+                  value={medium ? 0 : cfgRescale}
                   min={0}
-                  onChange={(e) => setSeed(Number(e.target.value))}
-                  style={{ width: 110, marginLeft: 4, padding: 4 }}
+                  max={1}
+                  step={0.02}
+                  disabled={medium}
+                  title={medium ? "Medium effort에서는 CFG Rescale이 없다." : undefined}
+                  onChange={(e) => setCfgRescale(Math.round(Number(e.target.value) * 100) / 100)}
+                  style={{ width: 60, marginLeft: 4, padding: 4 }}
                 />
               </label>
               <label>
-                샘플러
+                시드
                 <input
-                  type="text"
-                  value={sampler}
-                  onChange={(e) => setSampler(e.target.value)}
-                  style={{ width: 150, marginLeft: 4, padding: 4 }}
+                  type="number"
+                  value={seed < 0 ? "" : String(seed)}
+                  placeholder="랜덤"
+                  min={0}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    setSeed(e.target.value === "" || Number.isNaN(n) ? -1 : n);
+                  }}
+                  style={{ width: 110, marginLeft: 4, padding: 4 }}
                 />
+                <button
+                  onClick={handleSeedLockToggle}
+                  title={seedLocked ? "시드 잠금 해제" : "시드 잠금 (잠그면 같은 시드를 계속 쓴다)"}
+                  style={{ marginLeft: 4, padding: "4px 8px" }}
+                >
+                  {seedLocked ? "🔒" : "🔓"}
+                </button>
+                <button
+                  onClick={() => setSeed(-1)}
+                  title="랜덤 시드"
+                  style={{ marginLeft: 4, padding: "4px 8px" }}
+                >
+                  🎲
+                </button>
               </label>
+              <label>
+                샘플러
+                <select
+                  value={shownSampler}
+                  disabled={medium}
+                  title={medium ? "Medium effort에서는 Euler Ancestral로 고정된다." : undefined}
+                  onChange={(e) => setSampler(e.target.value)}
+                  style={{ width: 170, marginLeft: 4, padding: 4 }}
+                >
+                  {NAI_SAMPLERS.map((s) => (
+                    <option key={s.value} value={s.value}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {!isV5 && (
+                <label>
+                  노이즈 스케줄
+                  <select
+                    value={noiseSchedule}
+                    onChange={(e) => setNoiseSchedule(e.target.value)}
+                    style={{ width: 150, marginLeft: 4, padding: 4 }}
+                  >
+                    {NAI_NOISE_SCHEDULES.map((s) => (
+                      <option key={s.value} value={s.value}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <label>
+                UC 프리셋
+                <select
+                  value={String(shownUcPreset)}
+                  disabled={medium}
+                  title={medium ? "Medium effort에서는 Heavy로 고정된다." : undefined}
+                  onChange={(e) => setUcPreset(Number(e.target.value) as UcPresetIndex)}
+                  style={{ width: 130, marginLeft: 4, padding: 4 }}
+                >
+                  {UC_PRESET_OPTIONS.map((o) => (
+                    <option key={o.value} value={String(o.value)}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={qualityToggle}
+                  onChange={(e) => setQualityToggle(e.target.checked)}
+                  style={{ marginLeft: 4 }}
+                />{" "}
+                품질 태그
+              </label>
+              {!isV5 && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={variety}
+                    onChange={(e) => setVariety(e.target.checked)}
+                    style={{ marginLeft: 4 }}
+                  />{" "}
+                  Variety+
+                </label>
+              )}
+              {isV5 && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={transparentBackground}
+                    onChange={(e) => setTransparentBackground(e.target.checked)}
+                    style={{ marginLeft: 4 }}
+                  />{" "}
+                  투명 배경 (V5)
+                </label>
+              )}
               <label>
                 장수
                 <input

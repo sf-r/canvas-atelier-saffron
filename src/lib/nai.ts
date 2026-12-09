@@ -3,8 +3,15 @@
 // API 키는 내보내기 JSON에 절대 들어가지 않고, 콘솔 로그에도 찍지 않는다.
 // 개인 작품 데이터는 들어 있지 않다.
 //
-// 엔드포인트/요청 형식 (2026-12-08 확인 — nais3-personal의 src/main/nai/endpoints.ts,
-// src/main/nai/payload.ts, src/gateway/nai-core.ts를 참고해 직접 호출용으로 다시 썼다):
+// 생성 파라미터는 nais3-personal과 동일하게 맞췄다 (2026-12-09, nai-params-parity).
+// 확정 소스: sf-r/nais-custom main — src/main/nai/payload.ts,
+// src/main/nai/endpoints.ts, src/shared/nai-models.ts, src/shared/nai-presets.ts,
+// src/shared/nai-resolution.ts, src/renderer/src/lib/constants.ts,
+// src/renderer/src/stores/generation-store.ts, src/renderer/src/components/params-dialog.tsx.
+// UC 프리셋 텍스트·품질 태그·Variety+ 계산식·해상도 보정식은 해당 코드를 그대로 가져왔다.
+// nais3의 Worker 백엔드(R2/큐 등)는 가져오지 않았다.
+//
+// 엔드포인트/요청 형식:
 // - POST https://image.novelai.net/ai/generate-image
 //   (api.novelai.net은 구 호스트라 V4/V5 모델에서 400이 난다. 이미지 호스트를 쓴다.)
 // - 헤더 Authorization: Bearer <NAI 토큰>, Content-Type: application/json
@@ -24,6 +31,7 @@ export type NaiModelId =
   | "nai-diffusion-4-5-curated"
   | "nai-diffusion-4-full"
   | "nai-diffusion-5-full"
+  | "nai-diffusion-5-curated"
   | "nai-diffusion-3"
   | "nai-diffusion-furry-3";
 
@@ -41,6 +49,7 @@ export const NAI_MODELS: NaiModelDef[] = [
   { id: "nai-diffusion-4-5-curated", label: "NAI Diffusion V4.5 Curated", v4: true, paramsVersion: 4 },
   { id: "nai-diffusion-4-full", label: "NAI Diffusion V4 Full", v4: true, paramsVersion: 3 },
   { id: "nai-diffusion-5-full", label: "NAI Diffusion V5 Full", v4: true, paramsVersion: 4 },
+  { id: "nai-diffusion-5-curated", label: "NAI Diffusion V5 Curated", v4: true, paramsVersion: 4 },
   { id: "nai-diffusion-3", label: "NAI Diffusion Anime V3", v4: false, paramsVersion: 1 },
   { id: "nai-diffusion-furry-3", label: "NAI Diffusion Furry V3", v4: false, paramsVersion: 1 },
 ];
@@ -52,14 +61,312 @@ export const NAI_GENERATE_URL = "https://image.novelai.net/ai/generate-image";
 /** NAI 팝업 창이 캔버스 창으로 이미지 노드 태그를 보낼 때 쓰는 postMessage 타입. */
 export const NAI_TAGS_MESSAGE = "canvas-atelier-nai-image-tags";
 
-/** 가로/세로 해상도 프리셋 (NAI 권장 크기). */
+// ---------------------------------------------------------------------------
+// 모델 판별·Effort (nais3 src/shared/nai-models.ts와 동일)
+// ---------------------------------------------------------------------------
+
+/**
+ * V5 Full의 Effort "Medium" — 요청 플래그가 아니라 별도 증류 모델이다.
+ * (2026-10-08 공지, 같은 날 novelai.net 번들에서 확인: `naiDiffusionV5FullMedium`)
+ */
+export const NAI_V5_FULL_MEDIUM = "nai-diffusion-5-full-medium";
+
+export type NaiEffort = "medium" | "high";
+
+export function isV5Model(model: string): boolean {
+  return model.startsWith("nai-diffusion-5-");
+}
+
+/** Effort 토글이 있는 모델인지 (V5 Full, 어느 effort든) */
+export function hasEffortToggle(model: string): boolean {
+  return model === "nai-diffusion-5-full" || model === NAI_V5_FULL_MEDIUM;
+}
+
+/** Medium effort 모델인지 */
+export function isMediumEffortModel(model: string): boolean {
+  return model === NAI_V5_FULL_MEDIUM || model === `${NAI_V5_FULL_MEDIUM}-inpainting`;
+}
+
+export function effortOf(model: string): NaiEffort {
+  return isMediumEffortModel(model) ? "medium" : "high";
+}
+
+/** 토글이 있는 모델이면 해당 effort의 모델 id로, 아니면 그대로. */
+export function withEffort(model: string, effort: NaiEffort): string {
+  if (!hasEffortToggle(model)) return model;
+  return effort === "medium" ? NAI_V5_FULL_MEDIUM : "nai-diffusion-5-full";
+}
+
+/**
+ * Medium이 고정하는 설정 (웹 모델 테이블의 `fixedSettings`).
+ * 웹 요청 준비 단계는 여기에 더해 사용자 UC를 비우고 Heavy 프리셋 텍스트만 보내며,
+ * 모델에 cfgRescale 기능이 없어 `cfg_rescale` 필드 자체를 지운다.
+ * 사용자의 High 설정(steps 등)은 요청 객체에 그대로 두고 전송 시에만 덮어쓴다.
+ */
+export const MEDIUM_EFFORT_FIXED = {
+  steps: 14,
+  sampler: "k_euler_ancestral",
+  /** NAIS3 UcPresetIndex 0 = Heavy */
+  ucPreset: 0,
+} as const;
+
+/** 실제로 서버에 보내질 steps (Medium은 14 고정) */
+export function effectiveSteps(model: string, steps: number): number {
+  return isMediumEffortModel(model) ? MEDIUM_EFFORT_FIXED.steps : steps;
+}
+
+/** 모델별 기본값 (nais3 generationDefaultsForModel과 동일). */
+export function generationDefaultsForModel(model: string): {
+  steps: number;
+  cfgScale: number;
+  sampler: string;
+  noiseSchedule: string;
+  variety: boolean;
+} {
+  return isV5Model(model)
+    ? {
+        steps: 23,
+        cfgScale: 7,
+        sampler: "k_euler_ancestral",
+        noiseSchedule: "karras",
+        variety: false,
+      }
+    : {
+        steps: 28,
+        cfgScale: 5,
+        sampler: "k_euler_ancestral",
+        noiseSchedule: "karras",
+        variety: false,
+      };
+}
+
+// ---------------------------------------------------------------------------
+// UC 프리셋·품질 태그 (nais3 src/shared/nai-presets.ts와 동일)
+// ---------------------------------------------------------------------------
+
+export type UcPresetIndex = 0 | 1 | 2 | 3 | 4;
+
+/** V4.5 Full과 V5 Standard: 프롬프트 뒤에 그대로 이어 붙는다. */
+export const QUALITY_TAGS_SUFFIX = ", very aesthetic, masterpiece, no text";
+
+const UC_HEAVY =
+  "nsfw, lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, logo, too many watermarks, negative space, blank page";
+const V5_UC_HEAVY = UC_HEAVY.replace(/^nsfw, /, "");
+
+/** 인덱스 매핑 (V4.5 실캡처): 0=Heavy, 1=Light, 3=Human Focus, 4=None. 2는 미사용. */
+export const UC_PRESETS_V45_FULL: Record<UcPresetIndex, string> = {
+  0: UC_HEAVY,
+  1: "nsfw, lowres, artistic error, scan artifacts, worst quality, bad quality, jpeg artifacts, multiple views, very displeasing, too many watermarks, negative space, blank page",
+  2: "",
+  3: UC_HEAVY + ", @_@, mismatched pupils, glowing eyes, bad anatomy",
+  4: "",
+};
+
+/** V5 출시 웹 번들. 기존 UI 숫자 인덱스를 프리셋 ID에 대응시킨다. */
+export const UC_PRESETS_V5: Record<UcPresetIndex, string> = {
+  0: V5_UC_HEAVY,
+  1: "lowres, bad hands, bad anatomy, artistic error, sepia, white haze, worst quality, very displeasing, jpeg artifacts, 0::ai-generated::",
+  2: V5_UC_HEAVY,
+  3: V5_UC_HEAVY + ", @_@, mismatched pupils, glowing eyes, bad anatomy",
+  4: "",
+};
+
+/** 웹 메타데이터/API가 쓰는 공통 preset hint 숫자. */
+export const QUALITY_PRESET_HINT = { none: 0, standard: 1, light: 3 } as const;
+export const UC_PRESET_HINT: Record<UcPresetIndex, number> = { 0: 2, 1: 3, 2: 2, 3: 4, 4: 0 };
+
+/** 실캡처 확정 매핑 — 2는 미사용이라 UI에 노출하지 않는다 */
+export const UC_PRESET_OPTIONS: { value: UcPresetIndex; label: string }[] = [
+  { value: 0, label: "Heavy" },
+  { value: 1, label: "Light" },
+  { value: 3, label: "Human Focus" },
+  { value: 4, label: "None" },
+];
+
+/** #로 시작하는 줄만 통째로 주석으로 취급한다. */
+export function removeComments(prompt: string): string {
+  return prompt
+    .split("\n")
+    .filter((line) => !line.trimStart().startsWith("#"))
+    .join("\n");
+}
+
+export function mergeQualityTags(prompt: string, qualityToggle: boolean): string {
+  if (!qualityToggle) return prompt;
+  return prompt + QUALITY_TAGS_SUFFIX;
+}
+
+/** V4.5 호환 공개 함수. */
+export function mergeUcPreset(negativePrompt: string, ucPreset: UcPresetIndex): string {
+  const preset = UC_PRESETS_V45_FULL[ucPreset];
+  if (!preset) return negativePrompt;
+  return negativePrompt ? preset + ", " + negativePrompt : preset;
+}
+
+export function mergeUcPresetForModel(
+  negativePrompt: string,
+  ucPreset: UcPresetIndex,
+  model: string,
+  positivePrompt = "",
+): string {
+  const preset = model.startsWith("nai-diffusion-5-")
+    ? UC_PRESETS_V5[ucPreset]
+    : UC_PRESETS_V45_FULL[ucPreset];
+  if (!preset) return negativePrompt;
+  let merged = negativePrompt ? preset + ", " + negativePrompt : preset;
+  const fullNeedsNsfw =
+    model.startsWith("nai-diffusion-5-full") && !positivePrompt.toLowerCase().includes("nsfw");
+  if (fullNeedsNsfw) merged = `nsfw, ${merged}`;
+  return merged;
+}
+
+// ---------------------------------------------------------------------------
+// 샘플러·노이즈 스케줄 (nais3 src/renderer/src/lib/constants.ts와 동일)
+// ---------------------------------------------------------------------------
+
+export const NAI_SAMPLERS = [
+  { value: "k_euler_ancestral", label: "Euler Ancestral" },
+  { value: "k_euler", label: "Euler" },
+  { value: "k_dpmpp_2s_ancestral", label: "DPM++ 2S Ancestral" },
+  { value: "k_dpmpp_2m_sde", label: "DPM++ 2M SDE" },
+  { value: "k_dpmpp_2m", label: "DPM++ 2M" },
+  { value: "k_dpmpp_sde", label: "DPM++ SDE" },
+  { value: "ddim_v3", label: "DDIM" },
+] as const;
+
+export const NAI_NOISE_SCHEDULES = [
+  { value: "karras", label: "Karras" },
+  { value: "native", label: "Native" },
+  { value: "exponential", label: "Exponential" },
+  { value: "polyexponential", label: "Polyexponential" },
+] as const;
+
+// ---------------------------------------------------------------------------
+// 해상도 (nais3 src/shared/nai-resolution.ts + constants RESOLUTIONS와 동일)
+// ---------------------------------------------------------------------------
+
+export const NAI_RESOLUTION_STEP = 64;
+export const NAI_MIN_RESOLUTION = 64;
+export const NAI_MAX_GENERATION_PIXELS = 3 * 1024 * 1024;
+
+export type ResolutionDimension = "width" | "height";
+
+/** 가로/세로 해상도 프리셋 (nais3 RESOLUTIONS 11개와 동일). */
 export const NAI_SIZES: { label: string; width: number; height: number }[] = [
   { label: "세로 832×1216", width: 832, height: 1216 },
   { label: "가로 1216×832", width: 1216, height: 832 },
   { label: "정사각 1024×1024", width: 1024, height: 1024 },
-  { label: "세로 512×768", width: 512, height: 768 },
-  { label: "가로 768×512", width: 768, height: 512 },
+  { label: "큰 세로 1024×1536", width: 1024, height: 1536 },
+  { label: "큰 가로 1536×1024", width: 1536, height: 1024 },
+  { label: "큰 정사각 1472×1472", width: 1472, height: 1472 },
+  { label: "세로 배경화면 1088×1920", width: 1088, height: 1920 },
+  { label: "가로 배경화면 1920×1088", width: 1920, height: 1088 },
+  { label: "작은 세로 512×768", width: 512, height: 768 },
+  { label: "작은 가로 768×512", width: 768, height: 512 },
+  { label: "작은 정사각 640×640", width: 640, height: 640 },
 ];
+
+export interface NaiCustomSize {
+  label: string;
+  width: number;
+  height: number;
+}
+
+const NAI_CUSTOM_SIZES_KEY = "canvas-atelier-nai-custom-sizes";
+
+/** 브라우저 로컬에만 저장하는 커스텀 해상도 목록 (서버로 보내지 않는다). */
+export function loadCustomNaiSizes(): NaiCustomSize[] {
+  try {
+    if (typeof localStorage === "undefined") return [];
+    const raw = localStorage.getItem(NAI_CUSTOM_SIZES_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (s): s is NaiCustomSize =>
+        typeof s === "object" &&
+        s !== null &&
+        typeof (s as NaiCustomSize).width === "number" &&
+        typeof (s as NaiCustomSize).height === "number" &&
+        typeof (s as NaiCustomSize).label === "string",
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomNaiSizes(sizes: NaiCustomSize[]): void {
+  try {
+    localStorage?.setItem(NAI_CUSTOM_SIZES_KEY, JSON.stringify(sizes));
+  } catch {
+    // 저장 실패 시 무시한다 (프라이빗 모드 등).
+  }
+}
+
+export function snapNaiDimension(value: number): number {
+  if (!Number.isFinite(value)) return Number.NaN;
+  return Math.max(NAI_MIN_RESOLUTION, Math.round(value / NAI_RESOLUTION_STEP) * NAI_RESOLUTION_STEP);
+}
+
+/**
+ * NovelAI 웹의 Custom 해상도 규칙: 64 배수로 맞추고 총 3 Mi 픽셀을 넘으면
+ * 마지막으로 편집한 변은 유지하면서 반대 변을 64 단위로 줄인다.
+ */
+export function fitNaiGenerationResolution(
+  inputWidth: number,
+  inputHeight: number,
+  preservedDimension: ResolutionDimension = "height",
+): { width: number; height: number } | null {
+  let width = snapNaiDimension(inputWidth);
+  let height = snapNaiDimension(inputHeight);
+  if (!Number.isFinite(width) || !Number.isFinite(height)) return null;
+  if (width * height <= NAI_MAX_GENERATION_PIXELS) return { width, height };
+
+  const maxPreservedDimension = NAI_MAX_GENERATION_PIXELS / NAI_MIN_RESOLUTION;
+  if (preservedDimension === "width") {
+    width = Math.min(width, maxPreservedDimension);
+    height = Math.max(
+      NAI_MIN_RESOLUTION,
+      Math.floor(NAI_MAX_GENERATION_PIXELS / width / NAI_RESOLUTION_STEP) * NAI_RESOLUTION_STEP,
+    );
+  } else {
+    height = Math.min(height, maxPreservedDimension);
+    width = Math.max(
+      NAI_MIN_RESOLUTION,
+      Math.floor(NAI_MAX_GENERATION_PIXELS / height / NAI_RESOLUTION_STEP) * NAI_RESOLUTION_STEP,
+    );
+  }
+
+  return { width, height };
+}
+
+// ---------------------------------------------------------------------------
+// Variety+ (nais3 src/main/nai/payload.ts varietySigma와 동일)
+// ---------------------------------------------------------------------------
+
+/**
+ * Variety+(skip_cfg_above_sigma) 값.
+ *
+ * - 계수는 모델 의존: V4.5 계열=58 (실캡처 확정), V4 계열=19
+ * - 해상도 스케일: 계수 × √(픽셀수/(832×1216)) — 실캡처 확정
+ *   (1024×1024 캡처의 59.04722600415217이 이 공식과 마지막 비트까지 일치)
+ */
+export function varietySigma(opts: {
+  model: string;
+  variety: boolean;
+  width: number;
+  height: number;
+}): number | null {
+  if (!opts.variety) return null;
+  const coef = opts.model.includes("nai-diffusion-4-5") ? 58 : 19;
+  const pixelRatio = (opts.width * opts.height) / (832 * 1216);
+  return coef * Math.sqrt(pixelRatio);
+}
+
+/** 랜덤 시드 (nais3 randomSeed와 동일). */
+export function randomSeed(): number {
+  return Math.floor(Math.random() * 4294967295);
+}
 
 export interface NaiGenerateOptions {
   apiKey: string;
@@ -70,12 +377,27 @@ export interface NaiGenerateOptions {
   height: number;
   steps: number;
   scale: number;
+  /** -1 = 랜덤 (nais3와 동일). 0은 고정 시드 0이다. */
   seed: number;
   sampler: string;
   /** 한 번에 만들 장수 (1~4). */
   count: number;
   /** 밀리초. 기본 180초 (이미지 생성은 오래 걸린다). */
   timeoutMs?: number;
+  /** UC 프리셋 인덱스 (0=Heavy, 1=Light, 3=Human Focus, 4=None). 기본 0. */
+  ucPreset?: UcPresetIndex;
+  /** 품질 태그 토글 (프롬프트 뒤에 품질 태그를 붙인다). 기본 true. */
+  qualityToggle?: boolean;
+  /** CFG Rescale (0~1). Medium effort에서는 필드 자체를 보내지 않는다. 기본 0. */
+  cfgRescale?: number;
+  /** 노이즈 스케줄. V5는 karras로 강제한다. 기본 karras. */
+  noiseSchedule?: string;
+  /** Variety+ (skip_cfg_above_sigma). V5에서는 보내지 않는다. 기본 false. */
+  variety?: boolean;
+  /** 투명 배경 (V5 전용). 기본 false. */
+  transparentBackground?: boolean;
+  /** V5 Full Effort. Medium이면 별도 증류 모델로 보내고 설정을 고정한다. 기본 high. */
+  effort?: NaiEffort;
 }
 
 export interface NaiGeneratedImage {
@@ -123,42 +445,88 @@ function v4PromptBlock(text: string): Record<string, unknown> {
   };
 }
 
-/** 생성 요청 본문을 만든다 (action/input/model/parameters). */
+/**
+ * 생성 요청 본문을 만든다 (action/input/model/parameters).
+ * nais3 buildGenerateImagePayload의 t2i 경로와 동일한 규칙이다.
+ */
 export function buildNaiPayload(opts: NaiGenerateOptions): Record<string, unknown> {
   const def = modelDef(opts.model);
-  const seed = opts.seed === 0 ? Math.floor(Math.random() * 4294967295) : opts.seed;
+  // V5 Full Medium effort는 별도 증류 모델 id로 보낸다.
+  const effectiveModel =
+    opts.effort === "medium" && opts.model === "nai-diffusion-5-full"
+      ? NAI_V5_FULL_MEDIUM
+      : opts.model;
+  const v5 = isV5Model(effectiveModel);
+  const medium = isMediumEffortModel(effectiveModel);
+  // Medium effort는 steps·sampler·UC 프리셋을 고정하고 사용자 UC를 비우며
+  // cfg_rescale 필드 자체를 지운다. 사용자의 High 값은 호출 쪽 state에 그대로 남는다.
+  const steps = medium ? MEDIUM_EFFORT_FIXED.steps : opts.steps;
+  const sampler = medium ? MEDIUM_EFFORT_FIXED.sampler : opts.sampler;
+  const ucPreset: UcPresetIndex = medium
+    ? MEDIUM_EFFORT_FIXED.ucPreset
+    : (opts.ucPreset ?? 0);
+  const qualityToggle = opts.qualityToggle ?? true;
+  const userPrompt = removeComments(opts.prompt);
+  const userNegative = medium ? "" : removeComments(opts.negativePrompt);
+  const transparent = v5 && (opts.transparentBackground ?? false);
+  const promptWithQuality = transparent
+    ? mergeQualityTags(
+        userPrompt ? `${userPrompt}, transparent background` : "transparent background",
+        qualityToggle,
+      )
+    : mergeQualityTags(userPrompt, qualityToggle);
+  const negative = v5
+    ? mergeUcPresetForModel(userNegative, ucPreset, effectiveModel, userPrompt)
+    : mergeUcPreset(userNegative, ucPreset);
+  const seed = opts.seed === -1 ? randomSeed() : opts.seed;
   const parameters: Record<string, unknown> = {
     width: opts.width,
     height: opts.height,
     scale: opts.scale,
-    sampler: opts.sampler,
-    steps: opts.steps,
+    sampler,
+    steps,
     seed,
     n_samples: opts.count,
-    ucPreset: 0,
-    qualityToggle: false,
+    ucPreset,
+    qualityToggle,
     sm: false,
     sm_dyn: false,
     dynamic_thresholding: false,
     controlnet_strength: 1,
     legacy: false,
     add_original_image: false,
-    cfg_rescale: 0,
-    noise_schedule: "native",
+    ...(medium ? {} : { cfg_rescale: opts.cfgRescale ?? 0 }),
+    noise_schedule: v5 ? "karras" : (opts.noiseSchedule ?? "karras"),
     params_version: def.paramsVersion,
     image_format: "png",
   };
+  if (v5) {
+    parameters.tag_hint_qt = qualityToggle ? QUALITY_PRESET_HINT.standard : QUALITY_PRESET_HINT.none;
+    parameters.tag_hint_uc_preset = UC_PRESET_HINT[ucPreset];
+    if (transparent) {
+      parameters.straight_alpha = true;
+      parameters.tag_hint_transparent_background = true;
+    }
+  } else {
+    // Variety+는 V4/V4.5 계열(V3 포함)에만 보낸다. 끄면 null로 보낸다 (nais3와 동일).
+    parameters.skip_cfg_above_sigma = varietySigma({
+      model: effectiveModel,
+      variety: opts.variety ?? false,
+      width: opts.width,
+      height: opts.height,
+    });
+  }
   if (def.v4) {
-    parameters.v4_prompt = v4PromptBlock(opts.prompt);
-    parameters.v4_negative_prompt = v4PromptBlock(opts.negativePrompt);
+    parameters.v4_prompt = v4PromptBlock(promptWithQuality);
+    parameters.v4_negative_prompt = v4PromptBlock(negative);
     parameters.characterPrompts = [];
   } else {
-    parameters.uc = opts.negativePrompt;
+    parameters.uc = negative;
   }
   return {
     action: "generate",
-    input: opts.prompt,
-    model: opts.model,
+    input: promptWithQuality,
+    model: effectiveModel,
     parameters,
   };
 }
@@ -342,4 +710,26 @@ export function maskNaiKey(key: string): string {
   if (!key) return "(키 없음)";
   if (key.length <= 4) return "••••";
   return `••••••••${key.slice(-4)}`;
+}
+
+// ---------------------------------------------------------------------------
+// 시드 잠금 저장 (nais3 generation-store와 동일: localStorage 'seed_locked').
+// ---------------------------------------------------------------------------
+
+const NAI_SEED_LOCKED_KEY = "canvas-atelier-nai-seed-locked";
+
+export function loadSeedLocked(): boolean {
+  try {
+    return typeof localStorage !== "undefined" && localStorage.getItem(NAI_SEED_LOCKED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function saveSeedLocked(locked: boolean): void {
+  safeSet(
+    typeof localStorage !== "undefined" ? localStorage : undefined,
+    NAI_SEED_LOCKED_KEY,
+    locked ? "1" : "0",
+  );
 }
