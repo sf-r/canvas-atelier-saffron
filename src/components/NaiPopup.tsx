@@ -1938,6 +1938,8 @@ export default function NaiPopup() {
               setPrompt((prev) => (prev ? `${prev}, ${text}` : text));
               setMessage({ text: "아티스트 태그를 생성 프롬프트에 추가했다.", kind: "ok" });
             }}
+            naiToken={apiKey}
+            isOpus={subscription?.tier === "opus"}
           />
         )}
 
