@@ -38,10 +38,13 @@ import {
   saveSeedLocked,
 } from "../lib/nai";
 import type {
+  NaiCharRefInput,
   NaiCustomSize,
   NaiEffort,
   NaiGeneratedImage,
   NaiModelId,
+  NaiSourceInput,
+  NaiVibeInput,
   ResolutionDimension,
   UcPresetIndex,
 } from "../lib/nai";
@@ -70,9 +73,24 @@ import {
 import NaiHistoryPanel from "./NaiHistoryPanel";
 import { addGeneratedToLibrary } from "../lib/naiLibrary";
 import NaiLibraryPanel from "./NaiLibraryPanel";
+import NaiScenePanel from "./NaiScenePanel";
 import {
+  addSceneImage,
+  applySceneRequest,
+  listAllScenes,
+  loadSceneCasts,
+  planSceneReservations,
+  restoreSceneReservations,
+  sceneSeedFor,
+  setSceneReserves,
+  type NaiSceneBaseRequest,
+  type NaiSceneCast,
+} from "../lib/naiScene";
+import {
+  MAX_SLOT_QUEUE,
   countNaiTokens,
   countSlotCombinations,
+  expandSlotCombinations,
   findSlotDefinitions,
   fragmentSource,
   loadActivePresetId,
@@ -138,7 +156,7 @@ import FormatConverter from "./FormatConverter";
 import { applyNaiTheme, loadNaiThemeId, saveNaiThemeId, type NaiThemeId } from "../lib/naiTheme";
 import type { NaiStyleRestoreJob } from "./NaiStyleRestore";
 
-type NaiTab = "generate" | "director" | "convert" | "history" | "library";
+type NaiTab = "generate" | "director" | "convert" | "history" | "library" | "scene";
 
 function promptToTags(prompt: string): string[] {
   return prompt
@@ -252,6 +270,7 @@ export default function NaiPopup() {
   const [subError, setSubError] = useState<string | null>(null);
   const [historyRefresh, setHistoryRefresh] = useState(0);
   const [libraryRefresh, setLibraryRefresh] = useState(0);
+  const [sceneRefresh, setSceneRefresh] = useState(0);
   const queueRef = useRef<NaiGenerationQueue | null>(null);
   const genStartRef = useRef<number | null>(null);
 
@@ -1304,6 +1323,480 @@ export default function NaiPopup() {
     return created;
   }
 
+  /**
+   * 씬 — 지금 생성 폼 설정을 출연 1개분의 기준 요청으로 만든다.
+   * nais3 buildCastRequest와 동일 (출연이 있으면 그 출연의 캐릭터·레퍼런스로,
+   * 없으면 지금 폼에서 켠 것들로. 프리셋 캐릭터 바인드는 nais3에서도 생성 시
+   * 읽지 않으므로 적용하지 않는다).
+   */
+  function buildSceneCastRequest(
+    cast: NaiSceneCast | null,
+    baseSeed: number,
+  ): {
+    request: NaiSceneBaseRequest;
+    vibes: NaiVibeInput[];
+    characterReferences: NaiCharRefInput[];
+    source: NaiSourceInput | null;
+  } {
+    const castCharacters = cast
+      ? characters.filter((c) => cast.characterIds.includes(c.id))
+      : characters.filter((c) => c.enabled);
+    const castVibes = cast ? vibes.filter((v) => cast.vibeIds.includes(v.id)) : enabledVibes;
+    const castRefs = cast ? charRefs.filter((r) => cast.charRefIds.includes(r.id)) : enabledRefs;
+    return {
+      request: {
+        prompt: effectivePrompt,
+        negativePrompt,
+        promptParts: splitEnabled ? promptParts : undefined,
+        width,
+        height,
+        source: source ? { width: source.width, height: source.height } : null,
+        characterPrompts: castCharacters.map((c) => ({
+          prompt: c.prompt,
+          negativePrompt: c.negativePrompt,
+          enabled: true,
+          center: c.center,
+        })),
+        seed: baseSeed,
+      },
+      vibes: castVibes.map((v) => ({
+        strength: v.strength,
+        encodedVibeBase64: vibeEncodingFor(v, model) ?? undefined,
+        imageBase64: v.imageBase64,
+        informationExtracted: v.infoExtracted,
+      })),
+      characterReferences: castRefs.map((c) => ({
+        referenceType: c.refType,
+        strength: c.strength,
+        fidelity: c.fidelity,
+        imageBase64: c.imageBase64,
+        preferSameOutfit: c.preferSameOutfit,
+        v5Strength: c.v5Strength,
+      })),
+      source: source
+        ? {
+            imageBase64: source.imageBase64,
+            maskBase64: source.maskBase64,
+            strength: i2iStrength,
+            noise: i2iNoise,
+          }
+        : null,
+    };
+  }
+
+  /**
+   * 씬 큐 실행 — handleRestoreEnqueue와 같은 구조.
+   * 장마다 씬이 적용된 프롬프트·해상도·레퍼런스로 생성하고, 완성될 때마다
+   * 기록 + 씬 이미지로 저장한다. `deducted`가 true면 취소된 항목의 예약을
+   * 씬으로 되돌린다 (nais3 restoreReservations와 동일).
+   */
+  async function runSceneQueue(
+    jobs: NaiQueueJob[],
+    deducted: boolean,
+    label: string,
+  ): Promise<NaiQueueItem[]> {
+    const kind: "t2i" | "i2i" | "inpaint" = source?.maskBase64
+      ? "inpaint"
+      : source
+        ? "i2i"
+        : "t2i";
+    const totalSteps = effectiveSteps(effModel, shownSteps);
+
+    setBusy(true);
+    setMessage(null);
+    setResults([]);
+    setPreviewPng(null);
+    setProgress(null);
+    setGenStartAt(Date.now());
+    genStartRef.current = Date.now();
+    resetSequentialCounters();
+
+    let firstImageSet = false;
+    const queue = new NaiGenerationQueue({
+      onChange: (items) => setQueueItems(items),
+      onItemDone: (item, image) => {
+        setResults((prev) => [...prev, image]);
+        if (!firstImageSet) {
+          firstImageSet = true;
+          void imageDimensions(image.dataUrl).then((dims) => {
+            setCurrentImage({
+              dataUrl: image.dataUrl,
+              base64: image.dataUrl.replace(/^data:[^,]+,/, ""),
+              width: dims.width,
+              height: dims.height,
+              name: image.filename,
+            });
+          });
+        }
+        const started = genStartRef.current;
+        if (started) {
+          const d = Date.now() - started;
+          if (d > 500 && d < 600000) {
+            setAvgDurationMs((prev) => {
+              const next = prev == null ? d : Math.round(prev * 0.7 + d * 0.3);
+              try {
+                localStorage.setItem("canvas-atelier-nai-gen-avg-ms", String(next));
+              } catch {
+                // 무시한다.
+              }
+              return next;
+            });
+          }
+        }
+        const doneJob = queue.jobFor(item.id);
+        const sceneReq = doneJob.scene;
+        const metadata: NaiHistoryMetadata = {
+          prompt: doneJob.prompt,
+          negativePrompt: doneJob.negativePrompt,
+          model,
+          width: sceneReq ? sceneReq.width : width,
+          height: sceneReq ? sceneReq.height : height,
+          steps,
+          scale,
+          sampler,
+          ucPreset,
+          qualityToggle,
+          cfgRescale,
+          noiseSchedule,
+          variety,
+          transparentBackground,
+          effort,
+          characterPrompts: doneJob.characterPrompts,
+          useCoords,
+          ...(sceneReq?.source
+            ? { sourceStrength: sceneReq.source.strength, sourceNoise: sceneReq.source.noise }
+            : {}),
+        };
+        void recordHistory(image, doneJob, kind, metadata);
+        if (sceneReq) {
+          void addSceneImage({
+            sceneId: sceneReq.sceneId,
+            image,
+            kind,
+            metadata,
+          });
+        }
+      },
+      onItemFailed: (item, error) => {
+        setMessage({ text: `시드 ${item.seed} 생성 실패: ${error}`, kind: "error" });
+      },
+    });
+    queueRef.current = queue;
+    const created = queue.enqueue(jobs);
+
+    const generateOne = async (
+      job: NaiQueueJob,
+      signal: AbortSignal,
+      onProgress: (stepIx: number, totalSteps: number, previewDataUrl?: string) => void,
+    ): Promise<NaiGeneratedImage> => {
+      const sceneReq = job.scene;
+      if (!sceneReq) throw new NaiError("config", "씬 요청이 없다.");
+      genStartRef.current = Date.now();
+      setGenStartAt(Date.now());
+      const processText = (text: string) =>
+        processWildcards(removeComments(text), fragmentSource(fragments));
+      const opts = {
+        apiKey: getActiveNaiKey(),
+        model,
+        prompt: processText(job.prompt),
+        negativePrompt: processText(job.negativePrompt),
+        width: sceneReq.width,
+        height: sceneReq.height,
+        steps,
+        scale,
+        seed: job.seed,
+        sampler,
+        count: 1,
+        ucPreset,
+        qualityToggle,
+        cfgRescale,
+        noiseSchedule,
+        variety,
+        transparentBackground,
+        effort,
+        characterPrompts: job.characterPrompts.map((c) => ({
+          ...c,
+          prompt: processText(c.prompt),
+          negativePrompt: processText(c.negativePrompt),
+        })),
+        useCoords,
+        vibes: sceneReq.vibes,
+        characterReferences: sceneReq.characterReferences,
+        source: sceneReq.source,
+      };
+      if (streamingEnabled) {
+        return generateNaiImageStream(opts, {
+          signal,
+          onProgress: (stepIx, preview) => {
+            const previewDataUrl = preview
+              ? `data:image/png;base64,${bytesToBase64(preview)}`
+              : undefined;
+            onProgress(stepIx, totalSteps, previewDataUrl);
+          },
+        });
+      }
+      const images = await generateNaiImage(opts);
+      if (images.length === 0) throw new NaiError("empty", "NovelAI 응답에 이미지가 없었다.");
+      return images[0];
+    };
+
+    try {
+      await queue.run(generateOne, (stepIx, total, previewDataUrl) => {
+        setProgress({ stepIx, totalSteps: total });
+        if (previewDataUrl) setPreviewPng(previewDataUrl);
+      });
+      const done = created.filter((i) => i.state === "done").length;
+      const failed = created.filter((i) => i.state === "failed").length;
+      const cancelled = created.filter((i) => i.state === "cancelled").length;
+      if (done > 0) {
+        setMessage({
+          text: `${label} ${done}장을 만들었다.${failed > 0 ? ` 실패 ${failed}장.` : ""}${cancelled > 0 ? ` 취소 ${cancelled}장.` : ""}`,
+          kind: "ok",
+        });
+      } else if (failed > 0) {
+        setMessage({ text: `${label} ${failed}장 생성에 실패했다.`, kind: "error" });
+      }
+      // 취소된 항목의 예약은 씬으로 되돌린다 (예약을 차감한 일괄 생성만).
+      if (deducted && cancelled > 0) {
+        const toRestore: { sceneId: string; castId: string }[] = [];
+        for (const item of created) {
+          if (item.state !== "cancelled") continue;
+          try {
+            const job = queue.jobFor(item.id);
+            if (job.scene) toRestore.push({ sceneId: job.scene.sceneId, castId: job.scene.castId });
+          } catch {
+            // 작업이 없으면 건너뛴다.
+          }
+        }
+        if (toRestore.length > 0) await restoreSceneReservations(toRestore);
+      }
+    } finally {
+      setBusy(false);
+      setProgress(null);
+      setPreviewPng(null);
+      setGenStartAt(null);
+      genStartRef.current = null;
+      queueRef.current = null;
+      setSceneRefresh((n) => n + 1);
+      void refreshSubscription();
+    }
+    return created;
+  }
+
+  /**
+   * 씬 예약 일괄 생성 — 모든 프리셋의 예약을 프리셋 순서대로 전부 큐에 넣는다.
+   * nais3 generateReserved와 동일 (출연-major 순서, 씬마다 시드 오프셋 리셋,
+   * 슬롯이 있으면 조합마다 펼친다). 들어간 순서대로 큐 항목을 돌려준다.
+   * 생성 중이면 null을 돌려준다.
+   */
+  async function handleSceneEnqueueAll(): Promise<NaiQueueItem[] | null> {
+    if (busy || queueRef.current?.hasActive) {
+      setMessage({ text: "지금은 생성 중이다. 끝난 뒤 다시 시도해 주세요.", kind: "error" });
+      return null;
+    }
+    if (!getActiveNaiKey()) {
+      setMessage({ text: "NAI 토큰을 먼저 입력해 주세요.", kind: "error" });
+      return null;
+    }
+    const allScenes = (await listAllScenes()).filter((s) => s.reserveCount > 0);
+    if (allScenes.length === 0) {
+      setMessage({ text: "예약된 장이 없다. 카드의 +를 눌러 예약해 주세요.", kind: "error" });
+      return null;
+    }
+    const casts = loadSceneCasts();
+    const baseSeed = seed < 0 ? randomSeed() : seed;
+    if (!seedLocked) setSeed(baseSeed);
+
+    // 레퍼런스 제한 — V5 인페인트 + 레퍼런스, Medium + 레퍼런스는 함께 쓸 수 없다.
+    const usedCastIds = new Set<string>();
+    for (const scene of allScenes) {
+      for (const castId of Object.keys(scene.reserves)) usedCastIds.add(castId);
+    }
+    const usedRefs = casts
+      .filter((c) => usedCastIds.has(c.id))
+      .flatMap((c) => c.charRefIds);
+    if (usedRefs.length > 0 && !refsAllowedNow) {
+      setMessage({
+        text:
+          source?.maskBase64 && isV5Model(effModel)
+            ? "V5에서는 인페인트와 레퍼런스(Precise Reference)를 함께 쓸 수 없습니다."
+            : "이 모델에서는 레퍼런스를 쓸 수 없습니다 (Medium effort 포함).",
+        kind: "error",
+      });
+      return null;
+    }
+
+    // 바이브 인코딩 — 이번 예약에서 쓰는 미인코딩 건만 한 번에 (2 Anlas씩).
+    const usedVibeIds = new Set<string>([
+      ...enabledVibes.map((v) => v.id),
+      ...casts.filter((c) => usedCastIds.has(c.id)).flatMap((c) => c.vibeIds),
+    ]);
+    try {
+      for (const target of vibes.filter(
+        (v) => usedVibeIds.has(v.id) && !vibeEncodingFor(v, model) && v.imageBase64,
+      )) {
+        const encoded = await encodeNaiVibe(
+          getActiveNaiKey(),
+          target.imageBase64,
+          target.infoExtracted ?? 0.7,
+          model,
+        );
+        setVibes((current) => {
+          const next = current.map((x) =>
+            x.id === target.id ? withVibeEncoding(x, model, encoded) : x,
+          );
+          saveVibes(next);
+          return next;
+        });
+      }
+    } catch (e) {
+      if (e instanceof NaiError) {
+        setMessage({ text: e.message, kind: "error" });
+        return null;
+      }
+      throw e;
+    }
+
+    saveNaiKey(apiKey, keyMode);
+    const castRequests = [{ castId: "", ...buildSceneCastRequest(null, baseSeed) }].concat(
+      casts.map((cast) => ({ castId: cast.id, ...buildSceneCastRequest(cast, baseSeed) })),
+    );
+    let planned: ReturnType<typeof planSceneReservations>;
+    try {
+      planned = planSceneReservations(
+        allScenes,
+        castRequests.map(({ castId, request }) => ({ castId, request })),
+        seedLocked,
+        randomSeed,
+      );
+    } catch (e) {
+      setMessage({ text: e instanceof Error ? e.message : String(e), kind: "error" });
+      return null;
+    }
+
+    // 슬롯 조합 펼치기 — nais3 expandSlotReservations와 동일.
+    // 한 예약(=1장)은 조합마다 1장씩, 같은 시드를 쓴다.
+    const slotSource = slotLineSource(slots);
+    const jobs: NaiQueueJob[] = [];
+    try {
+      for (const req of planned.requests) {
+        const texts = [
+          req.prompt,
+          req.negativePrompt,
+          ...req.characterPrompts.flatMap((c) => [c.prompt, c.negativePrompt]),
+        ];
+        const { slots: defs, missing } = findSlotDefinitions(texts, slotSource);
+        if (missing.length > 0) {
+          throw new NaiError(
+            "config",
+            `슬롯 ${missing.map((name) => `"${name}"`).join(", ")}에 체크된 항목이 없습니다. 슬롯 목록에서 만들거나 항목을 체크하세요.`,
+          );
+        }
+        const castReq = castRequests.find((c) => c.castId === req.castId);
+        if (!castReq) continue;
+        for (const expansion of expandSlotCombinations(texts, slotSource, defs)) {
+          const [filledPrompt, filledNegative, ...filledChars] = expansion.texts;
+          jobs.push({
+            prompt: filledPrompt,
+            negativePrompt: filledNegative,
+            characterPrompts: req.characterPrompts.map((c, i) => ({
+              ...c,
+              prompt: filledChars[i * 2] ?? c.prompt,
+              negativePrompt: filledChars[i * 2 + 1] ?? c.negativePrompt,
+            })),
+            seed: req.seed,
+            slotLabel: expansion.slotLabel,
+            scene: {
+              sceneId: req.sceneId,
+              castId: req.castId,
+              width: req.width,
+              height: req.height,
+              vibes: castReq.vibes,
+              characterReferences: castReq.characterReferences,
+              source: castReq.source,
+            },
+          });
+        }
+      }
+    } catch (e) {
+      if (e instanceof NaiError) {
+        setMessage({ text: e.message, kind: "error" });
+        return null;
+      }
+      throw e;
+    }
+    if (jobs.length > MAX_SLOT_QUEUE) {
+      setMessage({
+        text: `예약 ${jobs.length}장은 한 번에 예약할 수 있는 ${MAX_SLOT_QUEUE}장을 넘습니다.`,
+        kind: "error",
+      });
+      return null;
+    }
+
+    // 예약을 차감한다 (큐에 넣는 순간 — nais3 enqueueReservedScenes와 동일).
+    for (const [sceneId, reserves] of planned.remaining) {
+      await setSceneReserves(sceneId, reserves);
+    }
+    setSceneRefresh((n) => n + 1);
+    setMessage({ text: `${jobs.length}장을 큐에 넣는다.`, kind: "ok" });
+    return runSceneQueue(jobs, true, "씬 생성");
+  }
+
+  /**
+   * 이 씬 1장 바로 생성 — 예약 없이, 현재 선택된 출연으로 (NAIS2식).
+   * 생성 중이면 아무것도 하지 않는다.
+   */
+  async function handleSceneGenerateOne(sceneId: string, castId: string): Promise<void> {
+    if (busy || queueRef.current?.hasActive) {
+      setMessage({ text: "지금은 생성 중이다. 끝난 뒤 다시 시도해 주세요.", kind: "error" });
+      return;
+    }
+    if (!getActiveNaiKey()) {
+      setMessage({ text: "NAI 토큰을 먼저 입력해 주세요.", kind: "error" });
+      return;
+    }
+    const scene = (await listAllScenes()).find((s) => s.id === sceneId);
+    if (!scene) {
+      setMessage({ text: "씬을 찾을 수 없다.", kind: "error" });
+      return;
+    }
+    const casts = loadSceneCasts();
+    const cast = castId ? (casts.find((c) => c.id === castId) ?? null) : null;
+    if (cast && cast.charRefIds.length > 0 && !refsAllowedNow) {
+      setMessage({
+        text:
+          source?.maskBase64 && isV5Model(effModel)
+            ? "V5에서는 인페인트와 레퍼런스(Precise Reference)를 함께 쓸 수 없습니다."
+            : "이 모델에서는 레퍼런스를 쓸 수 없습니다 (Medium effort 포함).",
+        kind: "error",
+      });
+      return;
+    }
+    const baseSeed = seed < 0 ? randomSeed() : seed;
+    if (!seedLocked) setSeed(baseSeed);
+    saveNaiKey(apiKey, keyMode);
+    const { request, vibes: castVibes, characterReferences, source: castSource } =
+      buildSceneCastRequest(cast, baseSeed);
+    const planned = applySceneRequest(request, scene);
+    const job: NaiQueueJob = {
+      prompt: planned.prompt,
+      negativePrompt: planned.negativePrompt,
+      characterPrompts: planned.characterPrompts,
+      seed: sceneSeedFor(0, seedLocked, baseSeed),
+      slotLabel: "",
+      scene: {
+        sceneId: scene.id,
+        castId: cast?.id ?? "",
+        width: planned.width,
+        height: planned.height,
+        vibes: castVibes,
+        characterReferences,
+        source: castSource,
+      },
+    };
+    await runSceneQueue([job], false, "씬 1장");
+  }
+
   async function handleSaveAll() {
     if (results.length === 0) return;
     setSaving(true);
@@ -1426,6 +1919,7 @@ export default function NaiPopup() {
             ["convert", "포맷 변환"],
             ["history", "기록"],
             ["library", "라이브러리"],
+            ["scene", "씬"],
           ] as [NaiTab, string][]
         ).map(([id, label]) => (
           <button
@@ -2197,6 +2691,22 @@ export default function NaiPopup() {
             <NaiLibraryPanel
               refreshSignal={libraryRefresh}
               onLoad={applyHistoryRecord}
+              onOpenInDirector={(image) => openInDirector(image)}
+            />
+          </div>
+        )}
+
+        {tab === "scene" && (
+          <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: 12 }}>
+            <NaiScenePanel
+              characters={characters}
+              vibes={vibes}
+              charRefs={charRefs}
+              batchCount={count}
+              busy={busy}
+              refreshSignal={sceneRefresh}
+              onGenerateReserved={() => void handleSceneEnqueueAll()}
+              onGenerateOne={(sceneId, castId) => void handleSceneGenerateOne(sceneId, castId)}
               onOpenInDirector={(image) => openInDirector(image)}
             />
           </div>
