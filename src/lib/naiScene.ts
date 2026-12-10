@@ -5,7 +5,8 @@
 // 예약 취소 시 예약은 씬으로 되돌아간다 (nais3 restoreReservations와 동일).
 // 출연(캐스트) = 예약에 붙는 캐릭터/레퍼런스 구성. '' = 사이드바(지금 생성 폼) 설정.
 
-import { zipSync } from "fflate";
+import { isTauri } from "./naiSave";
+import { streamZipBlobs, type ZipBlobSource, type ZipChunkSink } from "./zipStream";
 import type {
   NaiCharRefInput,
   NaiCharacterPromptInput,
@@ -967,12 +968,18 @@ export async function importScenesToPreset(
  * 즐겨찾기가 있으면 즐겨찾기 전부, 없으면 최상단(썸네일=최신) 1장.
  * 이름은 씬 이름 그대로 — 한 씬에서 여러 장(즐겨찾기 다수)일 때만 _1, _2 접미사.
  */
-export async function sceneZipEntries(
+/**
+ * 씬별 내보낼 이미지 선정 + 이름 (NAIS2 ExportDialog와 동일):
+ * 즐겨찾기가 있으면 즐겨찾기 전부, 없으면 최상단(썸네일=최신) 1장.
+ * 이름은 씬 이름 그대로 — 한 씬에서 여러 장(즐겨찾기 다수)일 때만 _1, _2 접미사.
+ * 바이트는 여기서 읽지 않는다 — exportScenesZip이 한 장씩 스트리밍으로 읽는다.
+ */
+export function pickSceneZipSources(
+  scenes: NaiScene[],
+  images: NaiSceneImage[],
   sceneIds: string[],
-): Promise<{ name: string; data: Uint8Array }[]> {
-  const scenes = await getAllScenes();
-  const images = await getAllSceneImages();
-  const entries: { name: string; data: Uint8Array }[] = [];
+): ZipBlobSource[] {
+  const sources: ZipBlobSource[] = [];
   const used = new Set<string>();
   for (const sceneId of sceneIds) {
     const scene = scenes.find((s) => s.id === sceneId);
@@ -988,22 +995,128 @@ export async function sceneZipEntries(
       let name = `${safe}${suffix}.png`;
       while (used.has(name)) name = `_${name}`; // 동명 씬 충돌 폴백
       used.add(name);
-      entries.push({ name, data: new Uint8Array(await picks[i].image.arrayBuffer()) });
+      sources.push({ name, blob: picks[i].image });
     }
   }
-  return entries;
+  return sources;
 }
 
-/** 선택한 씬들의 이미지를 ZIP Blob으로 만든다 (fflate). */
-export async function zipSceneImages(
+/** IndexedDB에서 씬·이미지를 읽어 내보낼 원본 목록을 만든다. */
+export async function sceneZipSources(sceneIds: string[]): Promise<ZipBlobSource[]> {
+  const [scenes, images] = await Promise.all([getAllScenes(), getAllSceneImages()]);
+  return pickSceneZipSources(scenes, images, sceneIds);
+}
+
+export type SceneZipMethod = "tauri" | "web-stream" | "download";
+
+export interface SceneZipExportResult {
+  count: number;
+  filename: string;
+  method: SceneZipMethod;
+  /** Tauri로 저장했을 때의 전체 경로. 다운로드면 비움. */
+  path?: string;
+}
+
+/**
+ * 씬 ZIP 내보내기 — 스트리밍으로 한 장씩 파일에 쓴다 (nais3 zipFiles + writeZipFile과 같은 역할).
+ * nais3는 Electron main에서 파일 1개씩 디스크에서 읽어 임시 파일에 쓰고 끝난 뒤 rename한다
+ * (src/main/scenes/repo.ts zipFiles, src/main/zip-writer.ts writeZipFile).
+ * 여기는 Blob을 1MB씩 잘라 무압축(ZIP store — PNG는 이미 압축돼 있어 nais3 compress:false와 동일)으로
+ * 흘려보낸다. 내보내기 규칙(즐겨찾기 우선·없으면 최신 1장, _1·_2 이름)은 그대로다.
+ * - Tauri: 저장 다이얼로그로 고른 경로에 조각씩 append한다. 실패하면 부분 파일은 지운다.
+ *   nais3와 달리 임시 파일 + rename을 쓰지 않는다 — Tauri fs 스코프는 다이얼로그로 고른
+ *   경로만 허용돼 같은 폴더의 임시 파일은 쓸 수 없기 때문이다.
+ * - 웹(File System Access API 있음): 저장 다이얼로그 → WritableStream에 조각씩 쓴다.
+ * - 그 외 브라우저: 청크를 모아 Blob으로 다운로드한다 (예전 동작과 동일).
+ * "cancelled" = 저장 다이얼로그에서 취소, null = 내보낼 이미지가 없음.
+ */
+export async function exportScenesZip(
   sceneIds: string[],
-): Promise<{ blob: Blob; filename: string } | null> {
-  const entries = await sceneZipEntries(sceneIds);
-  if (entries.length === 0) return null;
-  const data: Record<string, Uint8Array> = {};
-  for (const entry of entries) data[entry.name] = entry.data;
-  const blob = new Blob([zipSync(data, { level: 6 }) as BlobPart], { type: "application/zip" });
-  return { blob, filename: `scenes_${Date.now()}.zip` };
+  onProgress?: (done: number, total: number) => void,
+): Promise<SceneZipExportResult | "cancelled" | null> {
+  const sources = await sceneZipSources(sceneIds);
+  if (sources.length === 0) return null;
+  const filename = `scenes_${Date.now()}.zip`;
+
+  if (isTauri()) {
+    const [{ save }, { writeFile, remove }, { basename }] = await Promise.all([
+      import("@tauri-apps/plugin-dialog"),
+      import("@tauri-apps/plugin-fs"),
+      import("@tauri-apps/api/path"),
+    ]);
+    const picked = await save({
+      defaultPath: filename,
+      filters: [{ name: "ZIP", extensions: ["zip"] }],
+    });
+    if (!picked || Array.isArray(picked)) return "cancelled";
+    let first = true;
+    let wrote = false;
+    const sink: ZipChunkSink = {
+      async write(chunk) {
+        if (first) {
+          await writeFile(picked, chunk);
+          first = false;
+        } else {
+          await writeFile(picked, chunk, { append: true });
+        }
+        wrote = true;
+      },
+      async close() {},
+    };
+    try {
+      const count = await streamZipBlobs(sources, sink, onProgress);
+      const name = await basename(picked);
+      return { count, filename: name, method: "tauri", path: picked };
+    } catch (e) {
+      if (wrote) await remove(picked).catch(() => {});
+      throw e;
+    }
+  }
+
+  // File System Access API — 이 TS 버전의 lib.dom에는 showSaveFilePicker가 unknown으로 잡혀
+  // 최소 모양만 직접 선언한다.
+  interface FilePickerWindow {
+    showSaveFilePicker(options?: {
+      suggestedName?: string;
+      types?: { description: string; accept: Record<string, string[]> }[];
+    }): Promise<FileSystemFileHandle>;
+  }
+  const pickerWindow = window as unknown as Partial<FilePickerWindow>;
+  if (typeof window !== "undefined" && typeof pickerWindow.showSaveFilePicker === "function") {
+    let handle: FileSystemFileHandle;
+    try {
+      handle = await pickerWindow.showSaveFilePicker({
+        suggestedName: filename,
+        types: [{ description: "ZIP archive", accept: { "application/zip": [".zip"] } }],
+      });
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return "cancelled";
+      throw e;
+    }
+    const writable = await handle.createWritable();
+    const sink: ZipChunkSink = {
+      write: (chunk) => writable.write(chunk),
+      close: () => writable.close(),
+    };
+    try {
+      const count = await streamZipBlobs(sources, sink, onProgress);
+      return { count, filename, method: "web-stream" };
+    } catch (e) {
+      await writable.abort().catch(() => {});
+      throw e;
+    }
+  }
+
+  const chunks: Uint8Array[] = [];
+  const sink: ZipChunkSink = {
+    async write(chunk) {
+      chunks.push(chunk);
+    },
+    async close() {},
+  };
+  const count = await streamZipBlobs(sources, sink, onProgress);
+  downloadBlob(new Blob(chunks as BlobPart[], { type: "application/zip" }), filename);
+  return { count, filename, method: "download" };
 }
 
 /** Blob 다운로드 (앵커 클릭 — 웹·Tauri 공통). */

@@ -34,6 +34,7 @@ import {
   deleteScenePreset,
   downloadBlob,
   duplicateScene,
+  exportScenesZip,
   importScenesToPreset,
   listSceneImages,
   listScenePresets,
@@ -60,7 +61,6 @@ import {
   setSceneReserve,
   toggleSceneImageFavorite,
   updateScene,
-  zipSceneImages,
   type NaiScene,
   type NaiSceneCardOrientation,
   type NaiSceneCast,
@@ -235,25 +235,42 @@ export default function NaiScenePanel({
   }
 
   async function handleExportZip(): Promise<void> {
-    const result = await zipSceneImages(scenes.map((s) => s.id));
-    if (!result) {
-      setMessage("내보낼 이미지가 없다.");
-      return;
+    try {
+      const result = await exportScenesZip(
+        scenes.map((s) => s.id),
+        (done, total) => setMessage(`ZIP 만드는 중… ${done}/${total}장`),
+      );
+      if (result === null) {
+        setMessage("내보낼 이미지가 없다.");
+        return;
+      }
+      if (result === "cancelled") return;
+      setMessage(
+        `ZIP으로 ${result.count}장 내보냈다.${result.path ? ` (${result.path})` : ""}`,
+      );
+    } catch {
+      setMessage("ZIP으로 내보내지 못했다.");
     }
-    downloadBlob(result.blob, result.filename);
-    setMessage("ZIP으로 내보냈다.");
   }
 
   async function handleBulkExportZip(): Promise<void> {
     const ids = [...selection];
     if (ids.length === 0) return;
-    const result = await zipSceneImages(ids);
-    if (!result) {
-      setMessage("내보낼 이미지가 없다.");
-      return;
+    try {
+      const result = await exportScenesZip(ids, (done, total) =>
+        setMessage(`ZIP 만드는 중… ${done}/${total}장`),
+      );
+      if (result === null) {
+        setMessage("내보낼 이미지가 없다.");
+        return;
+      }
+      if (result === "cancelled") return;
+      setMessage(
+        `선택한 씬 ${result.count}장을 ZIP으로 내보냈다.${result.path ? ` (${result.path})` : ""}`,
+      );
+    } catch {
+      setMessage("ZIP으로 내보내지 못했다.");
     }
-    downloadBlob(result.blob, result.filename);
-    setMessage("선택한 씬의 이미지를 ZIP으로 내보냈다.");
   }
 
   function toggleSelected(id: string): void {
